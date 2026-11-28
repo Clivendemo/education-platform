@@ -721,4 +721,270 @@ describe('Free Downloads HTTP Route Integration Tests', () => {
       expect(body.data.file.id).toBe(premiumFileId);
     });
   });
+
+  describe('Download Published-Version Consistency & Future-Date Exclusions', () => {
+    let multiVerResId: string;
+    let oldVerFileId: string;
+    let newVerFileId: string;
+    let futureVerFileId: string;
+    let noEligibleVerResId: string;
+
+    beforeAll(async () => {
+      // Create resource with multiple versions (v1 published past, v2 published past, v3 published future)
+      const [res] = await withDbRetry(async () =>
+        db
+          .insert(resources)
+          .values({
+            countryId: testCountryId,
+            resourceTypeId: testTypeId,
+            title: `Multi-Version Resource ${Date.now()}`,
+            slug: `multi-ver-res-${Date.now()}`,
+            status: 'PUBLISHED',
+            qualityLabel: 'STANDARD',
+          })
+          .returning(),
+      );
+      multiVerResId = res.id;
+
+      // v1 (published in past)
+      const [v1] = await withDbRetry(async () =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: multiVerResId,
+            versionNumber: 1,
+            versionLabel: 'v1.0.0',
+            title: 'Version 1',
+            status: 'PUBLISHED',
+            publishedAt: new Date(Date.now() - 86400000 * 2),
+          })
+          .returning(),
+      );
+      const [f1] = await withDbRetry(async () =>
+        db
+          .insert(resourceFiles)
+          .values({
+            resourceVersionId: v1.id,
+            storageProvider: 'CLOUDFLARE_R2',
+            storageBucket: 'route-dl-bucket',
+            objectKey: `resources/${multiVerResId}/v1-${Date.now()}.pdf`,
+            originalFilename: 'v1-file.pdf',
+            fileExtension: 'pdf',
+            fileType: 'MAIN_DOCUMENT',
+            mimeType: 'application/pdf',
+            fileSizeBytes: 1024,
+            checksumSha256: '1'.repeat(64),
+            status: 'AVAILABLE',
+            isPrimary: true,
+            sequenceOrder: 1,
+          })
+          .returning(),
+      );
+      oldVerFileId = f1.id;
+
+      // v2 (latest eligible published in past)
+      const [v2] = await withDbRetry(async () =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: multiVerResId,
+            versionNumber: 2,
+            versionLabel: 'v2.0.0',
+            title: 'Version 2',
+            status: 'PUBLISHED',
+            publishedAt: new Date(Date.now() - 86400000),
+          })
+          .returning(),
+      );
+      const [f2] = await withDbRetry(async () =>
+        db
+          .insert(resourceFiles)
+          .values({
+            resourceVersionId: v2.id,
+            storageProvider: 'CLOUDFLARE_R2',
+            storageBucket: 'route-dl-bucket',
+            objectKey: `resources/${multiVerResId}/v2-${Date.now()}.pdf`,
+            originalFilename: 'v2-latest-file.pdf',
+            fileExtension: 'pdf',
+            fileType: 'MAIN_DOCUMENT',
+            mimeType: 'application/pdf',
+            fileSizeBytes: 2048,
+            checksumSha256: '2'.repeat(64),
+            status: 'AVAILABLE',
+            isPrimary: true,
+            sequenceOrder: 1,
+          })
+          .returning(),
+      );
+      newVerFileId = f2.id;
+
+      // v3 (published with FUTURE date)
+      const [v3] = await withDbRetry(async () =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: multiVerResId,
+            versionNumber: 3,
+            versionLabel: 'v3.0.0',
+            title: 'Version 3 (Future)',
+            status: 'PUBLISHED',
+            publishedAt: new Date(Date.now() + 86400000 * 7),
+          })
+          .returning(),
+      );
+      const [f3] = await withDbRetry(async () =>
+        db
+          .insert(resourceFiles)
+          .values({
+            resourceVersionId: v3.id,
+            storageProvider: 'CLOUDFLARE_R2',
+            storageBucket: 'route-dl-bucket',
+            objectKey: `resources/${multiVerResId}/v3-${Date.now()}.pdf`,
+            originalFilename: 'v3-future-file.pdf',
+            fileExtension: 'pdf',
+            fileType: 'MAIN_DOCUMENT',
+            mimeType: 'application/pdf',
+            fileSizeBytes: 3072,
+            checksumSha256: '3'.repeat(64),
+            status: 'AVAILABLE',
+            isPrimary: true,
+            sequenceOrder: 1,
+          })
+          .returning(),
+      );
+      futureVerFileId = f3.id;
+
+      // Resource with ONLY future-dated published version (no eligible version)
+      const [futureOnlyRes] = await withDbRetry(async () =>
+        db
+          .insert(resources)
+          .values({
+            countryId: testCountryId,
+            resourceTypeId: testTypeId,
+            title: `Future Only Resource ${Date.now()}`,
+            slug: `future-only-res-${Date.now()}`,
+            status: 'PUBLISHED',
+            qualityLabel: 'STANDARD',
+          })
+          .returning(),
+      );
+      noEligibleVerResId = futureOnlyRes.id;
+
+      const [futureOnlyVer] = await withDbRetry(async () =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: noEligibleVerResId,
+            versionNumber: 1,
+            versionLabel: 'v1.0.0',
+            title: 'Future Version',
+            status: 'PUBLISHED',
+            publishedAt: new Date(Date.now() + 86400000 * 3),
+          })
+          .returning(),
+      );
+      await withDbRetry(async () =>
+        db
+          .insert(resourceFiles)
+          .values({
+            resourceVersionId: futureOnlyVer.id,
+            storageProvider: 'CLOUDFLARE_R2',
+            storageBucket: 'route-dl-bucket',
+            objectKey: `resources/${noEligibleVerResId}/f-${Date.now()}.pdf`,
+            originalFilename: 'future-only.pdf',
+            fileExtension: 'pdf',
+            fileType: 'MAIN_DOCUMENT',
+            mimeType: 'application/pdf',
+            fileSizeBytes: 1024,
+            checksumSha256: '4'.repeat(64),
+            status: 'AVAILABLE',
+            isPrimary: true,
+            sequenceOrder: 1,
+          }),
+      );
+    });
+
+    afterAll(async () => {
+      await withDbRetry(async () => {
+        if (multiVerResId) {
+          const vRows = await db
+            .select({ id: resourceVersions.id })
+            .from(resourceVersions)
+            .where(eq(resourceVersions.resourceId, multiVerResId));
+          const vIds = vRows.map((v) => v.id);
+          if (vIds.length > 0) {
+            await db.delete(resourceFiles).where(inArray(resourceFiles.resourceVersionId, vIds));
+          }
+          await db.delete(resourceVersions).where(eq(resourceVersions.resourceId, multiVerResId));
+          await db.delete(resources).where(eq(resources.id, multiVerResId));
+        }
+
+        if (noEligibleVerResId) {
+          const vRows = await db
+            .select({ id: resourceVersions.id })
+            .from(resourceVersions)
+            .where(eq(resourceVersions.resourceId, noEligibleVerResId));
+          const vIds = vRows.map((v) => v.id);
+          if (vIds.length > 0) {
+            await db.delete(resourceFiles).where(inArray(resourceFiles.resourceVersionId, vIds));
+          }
+          await db.delete(resourceVersions).where(eq(resourceVersions.resourceId, noEligibleVerResId));
+          await db.delete(resources).where(eq(resources.id, noEligibleVerResId));
+        }
+      });
+    });
+
+    it('selects latest eligible published version (v2) and excludes future-dated version (v3)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/v1/resources/${multiVerResId}/download`,
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.body);
+      expect(body.data.file.id).toBe(newVerFileId);
+      expect(body.data.file.originalFilename).toBe('v2-latest-file.pdf');
+    });
+
+    it('rejects download request for file belonging to an older published version (404 FILE_NOT_FOUND)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/v1/resources/${multiVerResId}/download`,
+        payload: {
+          fileId: oldVerFileId,
+        },
+      });
+
+      expect(res.statusCode).toBe(404);
+      const body = JSON.parse(res.body);
+      expect(body.error.code).toBe('FILE_NOT_FOUND');
+      expect(body.error.message).toContain('does not belong to the active published version');
+    });
+
+    it('rejects download request for file belonging to a future-dated published version (404 FILE_NOT_FOUND)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/v1/resources/${multiVerResId}/download`,
+        payload: {
+          fileId: futureVerFileId,
+        },
+      });
+
+      expect(res.statusCode).toBe(404);
+      const body = JSON.parse(res.body);
+      expect(body.error.code).toBe('FILE_NOT_FOUND');
+    });
+
+    it('returns 404 RESOURCE_NOT_FOUND when resource has no eligible published versions <= now()', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/v1/resources/${noEligibleVerResId}/download`,
+      });
+
+      expect(res.statusCode).toBe(404);
+      const body = JSON.parse(res.body);
+      expect(body.error.code).toBe('RESOURCE_NOT_FOUND');
+      expect(body.error.message).toContain('does not have an active published version');
+    });
+  });
 });

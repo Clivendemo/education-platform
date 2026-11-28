@@ -49,11 +49,22 @@ export interface OfferDto {
   updatedAt: Date;
 }
 
+export type OrderRecoveryStatus =
+  | 'READY_TO_PAY'
+  | 'PAYMENT_PENDING_DISPATCH'
+  | 'PAYMENT_PROCESSING'
+  | 'RECONCILIATION_REQUIRED'
+  | 'COMPLETED'
+  | 'RETRY_ALLOWED';
+
 export interface OrderItemDto {
   id: string;
   orderId: string;
   productId: string;
   productName?: string;
+  resourceId?: string | null;
+  resourceTitle?: string | null;
+  resourceSlug?: string | null;
   offerId: string;
   quantity: number;
   unitPriceMinor: string; // Serialized string representation of bigint
@@ -68,6 +79,10 @@ export interface OrderDto {
   totalMinor: string; // Serialized string representation of bigint
   status: OrderStatus;
   idempotencyKey: string | null;
+  resourceId?: string | null;
+  latestPayment?: PaymentDto | null;
+  canRetryPayment?: boolean;
+  recoveryStatus?: OrderRecoveryStatus;
   items?: OrderItemDto[];
   createdAt: Date;
   updatedAt: Date;
@@ -90,6 +105,9 @@ export interface PaymentDto {
   amountMinor: string; // Serialized string representation of bigint
   currencyCode: 'KES';
   status: PaymentStatus;
+  verificationAttempts?: number;
+  isReconciliationPending?: boolean;
+  isRetryableFailure?: boolean;
   requestedAt: Date;
   completedAt: Date | null;
   failedAt: Date | null;
@@ -281,5 +299,41 @@ export class PaymentProviderNotFoundError extends CommerceError {
   constructor(message = 'Payment provider not found or not configured') {
     super(message, 'PAYMENT_PROVIDER_NOT_FOUND', 400);
     this.name = 'PaymentProviderNotFoundError';
+  }
+}
+
+export class SingleItemCheckoutError extends CommerceError {
+  constructor(
+    message = 'Checkout supports exactly one resource item with quantity equal to 1',
+  ) {
+    super(message, 'CHECKOUT_SINGLE_ITEM_REQUIRED', 400);
+    this.name = 'SingleItemCheckoutError';
+  }
+}
+
+export class IdempotencyKeyConflictError extends CommerceError {
+  constructor(
+    message = 'Idempotency key has already been used with a different checkout payload',
+  ) {
+    super(message, 'IDEMPOTENCY_KEY_CONFLICT', 409);
+    this.name = 'IdempotencyKeyConflictError';
+  }
+}
+
+export class OpenOrderExistsError extends CommerceError {
+  constructor(
+    message = 'An open order already exists for this resource',
+  ) {
+    super(message, 'OPEN_ORDER_EXISTS', 409);
+    this.name = 'OpenOrderExistsError';
+  }
+}
+
+export class AlreadyEntitledError extends CommerceError {
+  constructor(
+    message = 'You already own an active entitlement for this resource',
+  ) {
+    super(message, 'ALREADY_ENTITLED', 409);
+    this.name = 'AlreadyEntitledError';
   }
 }

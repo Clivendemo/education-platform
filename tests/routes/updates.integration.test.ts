@@ -4,6 +4,7 @@ import { db, closeDatabase } from '../../src/db/index.js';
 import {
   users,
   countries,
+  curricula,
   educationUpdates,
   educationUpdateCategories,
 } from '../../src/db/schemas.js';
@@ -35,6 +36,7 @@ describe('Prompt 23: Education Updates Fastify API Integration', () => {
   let standardUserCookie = '';
   const createdUserIds: string[] = [];
   const cleanupUpdateIds: string[] = [];
+  const cleanupCurriculumIds: string[] = [];
 
   let kenyaId: string;
   let testCategoryId: string;
@@ -109,6 +111,13 @@ describe('Prompt 23: Education Updates Fastify API Integration', () => {
           .where(inArray(educationUpdates.id, cleanupUpdateIds)),
       );
     }
+    if (cleanupCurriculumIds.length > 0) {
+      await withDbRetry(() =>
+        db
+          .delete(curricula)
+          .where(inArray(curricula.id, cleanupCurriculumIds)),
+      );
+    }
     if (createdUserIds.length > 0) {
       await withDbRetry(() =>
         db.delete(users).where(inArray(users.id, createdUserIds)),
@@ -155,6 +164,127 @@ describe('Prompt 23: Education Updates Fastify API Integration', () => {
       expect(res.statusCode).toBe(404);
       const body = res.json();
       expect(body.error.code).toBe('NOT_FOUND');
+    });
+
+    it('GET /api/v1/updates supports curriculum filtering, body search, and includeRegional=true while preserving default exclusion and visibility', async () => {
+      const marker = `http-upd-${Date.now()}`;
+      const currSlug = `ke-curr-${Date.now()}`;
+
+      const [keCurr] = await withDbRetry(() =>
+        db
+          .insert(curricula)
+          .values({
+            countryId: kenyaId,
+            name: `Kenya Curriculum ${marker}`,
+            slug: currSlug,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+      cleanupCurriculumIds.push(keCurr.id);
+
+      const keRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/updates',
+        headers: { cookie: adminCookie },
+        payload: {
+          title: `KE Public Notice ${marker}`,
+          slug: `ke-public-${marker}`,
+          summary: 'Standard summary',
+          body: `Contains unique keyword bodytoken-${marker} for CBC educators.`,
+          countryId: kenyaId,
+          categoryId: testCategoryId,
+          curriculumIds: [keCurr.id],
+        },
+      });
+      expect(keRes.statusCode).toBe(201);
+      const keUpdateId = keRes.json().data.id;
+      cleanupUpdateIds.push(keUpdateId);
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/admin/updates/${keUpdateId}/publish`,
+        headers: { cookie: adminCookie },
+      });
+
+      const regionalRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/updates',
+        headers: { cookie: adminCookie },
+        payload: {
+          title: `Regional Public Notice ${marker}`,
+          slug: `regional-public-${marker}`,
+          summary: 'Regional guidance',
+          body: `Regional guidance mentioning ${marker}.`,
+          countryId: null,
+          categoryId: testCategoryId,
+        },
+      });
+      expect(regionalRes.statusCode).toBe(201);
+      const regUpdateId = regionalRes.json().data.id;
+      cleanupUpdateIds.push(regUpdateId);
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/admin/updates/${regUpdateId}/publish`,
+        headers: { cookie: adminCookie },
+      });
+
+      const draftRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/updates',
+        headers: { cookie: adminCookie },
+        payload: {
+          title: `Hidden Draft ${marker}`,
+          slug: `hidden-draft-${marker}`,
+          body: `Draft bodytoken-${marker}`,
+          countryId: kenyaId,
+          curriculumIds: [keCurr.id],
+        },
+      });
+      expect(draftRes.statusCode).toBe(201);
+      cleanupUpdateIds.push(draftRes.json().data.id);
+
+      // Default country=ke excludes regional and draft
+      const defaultRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/updates?country=ke&search=${encodeURIComponent(marker)}`,
+      });
+      expect(defaultRes.statusCode).toBe(200);
+      expect(defaultRes.json().data.map((u: any) => u.id)).toEqual([keUpdateId]);
+
+      // includeRegional=true returns both KE and regional
+      const withRegionalRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/updates?country=ke&includeRegional=true&search=${encodeURIComponent(marker)}`,
+      });
+      expect(withRegionalRes.statusCode).toBe(200);
+      const regIds = withRegionalRes.json().data.map((u: any) => u.id);
+      expect(regIds).toContain(keUpdateId);
+      expect(regIds).toContain(regUpdateId);
+      expect(regIds).toHaveLength(2);
+
+      // Filter by curriculum slug
+      const currSlugRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/updates?country=ke&includeRegional=true&curriculum=${encodeURIComponent(currSlug)}`,
+      });
+      expect(currSlugRes.statusCode).toBe(200);
+      expect(currSlugRes.json().data.map((u: any) => u.id)).toEqual([keUpdateId]);
+
+      // Filter by curriculum UUID
+      const currUuidRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/updates?country=ke&curriculum=${keCurr.id}`,
+      });
+      expect(currUuidRes.statusCode).toBe(200);
+      expect(currUuidRes.json().data.map((u: any) => u.id)).toEqual([keUpdateId]);
+
+      // Search matches body text
+      const bodySearchRes = await app.inject({
+        method: 'GET',
+        url: `/api/v1/updates?country=ke&search=${encodeURIComponent(`bodytoken-${marker}`)}`,
+      });
+      expect(bodySearchRes.statusCode).toBe(200);
+      expect(bodySearchRes.json().data.map((u: any) => u.id)).toEqual([keUpdateId]);
     });
   });
 

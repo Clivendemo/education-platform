@@ -422,4 +422,173 @@ describe('User Library HTTP Route Integration Tests', () => {
       expect(body.data.removed).toBe(true);
     });
   });
+
+  describe('6. Phase 6 Stage 3 Pagination, Validation & Archive Integration', () => {
+    let secondResourceId: string;
+    let secondVersionId: string;
+
+    beforeAll(async () => {
+      const [secondRes] = await withDbRetry(async () =>
+        db
+          .insert(resources)
+          .values({
+            countryId: testCountryId,
+            resourceTypeId: testTypeId,
+            title: `Route Second Resource ${Date.now()}`,
+            slug: `route-second-${Date.now()}`,
+            status: 'PUBLISHED',
+            qualityLabel: 'STANDARD',
+          })
+          .returning(),
+      );
+      secondResourceId = secondRes.id;
+      createdResourceIds.push(secondRes.id);
+
+      const [secondVer] = await withDbRetry(async () =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: secondResourceId,
+            versionNumber: 1,
+            versionLabel: 'v1.0.0',
+            title: 'Second Version 1.0.0',
+            status: 'PUBLISHED',
+            publishedAt: new Date(Date.now() - 60_000),
+          })
+          .returning(),
+      );
+      secondVersionId = secondVer.id;
+    });
+
+    it('rejects page=0 and invalid pageSize values with HTTP 400 VALIDATION_ERROR', async () => {
+      const invalidPageRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?page=0&pageSize=20',
+        headers: { cookie: userACookie },
+      });
+      expect(invalidPageRes.statusCode).toBe(400);
+      expect(JSON.parse(invalidPageRes.body).error.code).toBe('VALIDATION_ERROR');
+
+      const zeroSizeRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?page=1&pageSize=0',
+        headers: { cookie: userACookie },
+      });
+      expect(zeroSizeRes.statusCode).toBe(400);
+      expect(JSON.parse(zeroSizeRes.body).error.code).toBe('VALIDATION_ERROR');
+
+      const oversizedRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?page=1&pageSize=101',
+        headers: { cookie: userACookie },
+      });
+      expect(oversizedRes.statusCode).toBe(400);
+      expect(JSON.parse(oversizedRes.body).error.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('paginates saved resources deterministically with page=2&pageSize=1 and preserves cross-user isolation', async () => {
+      const save1 = await app.inject({
+        method: 'POST',
+        url: `/api/v1/library/resources/${publishedVersionId}`,
+        headers: { cookie: userACookie },
+      });
+      expect(save1.statusCode).toBe(200);
+
+      const save2 = await app.inject({
+        method: 'POST',
+        url: `/api/v1/library/resources/${secondVersionId}`,
+        headers: { cookie: userACookie },
+      });
+      expect(save2.statusCode).toBe(200);
+
+      const page1Res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?page=1&pageSize=1',
+        headers: { cookie: userACookie },
+      });
+      expect(page1Res.statusCode).toBe(200);
+      const page1Body = JSON.parse(page1Res.body);
+      expect(page1Body.data).toHaveLength(1);
+      expect(page1Body.pagination).toEqual({
+        page: 1,
+        pageSize: 1,
+        total: 2,
+        hasMore: true,
+      });
+
+      const page2Res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?page=2&pageSize=1',
+        headers: { cookie: userACookie },
+      });
+      expect(page2Res.statusCode).toBe(200);
+      const page2Body = JSON.parse(page2Res.body);
+      expect(page2Body.data).toHaveLength(1);
+      expect(page2Body.pagination).toEqual({
+        page: 2,
+        pageSize: 1,
+        total: 2,
+        hasMore: false,
+      });
+      expect(page2Body.data[0].publishedVersion.id).not.toBe(
+        page1Body.data[0].publishedVersion.id,
+      );
+
+      // User B still sees isolated empty list
+      const userBRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?page=1&pageSize=20',
+        headers: { cookie: userBCookie },
+      });
+      expect(userBRes.statusCode).toBe(200);
+      expect(JSON.parse(userBRes.body).pagination.total).toBe(0);
+    });
+
+    it('excludes archived saved resources from listing and allows idempotent DELETE removal', async () => {
+      await withDbRetry(() =>
+        db
+          .update(resources)
+          .set({ status: 'ARCHIVED' })
+          .where(eq(resources.id, secondResourceId)),
+      );
+
+      const listAfterArchive = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?page=1&pageSize=20',
+        headers: { cookie: userACookie },
+      });
+      expect(listAfterArchive.statusCode).toBe(200);
+      const listBody = JSON.parse(listAfterArchive.body);
+      expect(listBody.pagination.total).toBe(1);
+      expect(listBody.data).toHaveLength(1);
+      expect(listBody.data[0].id).toBe(publishedResourceId);
+
+      // DELETE on archived version ID remains idempotent and succeeds
+      const deleteArchived = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/library/resources/${secondVersionId}`,
+        headers: { cookie: userACookie },
+      });
+      expect(deleteArchived.statusCode).toBe(200);
+      expect(JSON.parse(deleteArchived.body).data).toEqual({
+        removed: true,
+        resourceVersionId: secondVersionId,
+      });
+
+      const deleteAgain = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/library/resources/${secondVersionId}`,
+        headers: { cookie: userACookie },
+      });
+      expect(deleteAgain.statusCode).toBe(200);
+      expect(JSON.parse(deleteAgain.body).data.removed).toBe(true);
+
+      // Clean up remaining bookmark
+      await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/library/resources/${publishedVersionId}`,
+        headers: { cookie: userACookie },
+      });
+    });
+  });
 });

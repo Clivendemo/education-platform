@@ -1,8 +1,8 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
-// Load environment variables from .env file if available (allowing .env overrides)
-dotenv.config({ override: true });
+// Load environment variables from .env file if available without overriding process environment
+dotenv.config({ override: false });
 
 const ACCEPTABLE_PRODUCTION_SSL_MODES = ['require', 'verify-ca', 'verify-full'];
 
@@ -135,8 +135,9 @@ export const envSchema = z
     // Reverse proxy hop count (W1-AC-08): integer 0..5, mandatory in production
     TRUST_PROXY_HOPS: optionalTrustProxyHops,
 
-    // Database configuration (DATABASE_URL is authoritative)
+    // Database configuration (DATABASE_URL is authoritative outside test mode; DATABASE_TEST_URL is test-only)
     DATABASE_URL: z.string().url().optional(),
+    DATABASE_TEST_URL: z.string().url().optional(),
     DATABASE_POOL_MIN: z.coerce.number().int().min(0).default(2),
     DATABASE_POOL_MAX: z.coerce.number().int().min(1).default(10),
 

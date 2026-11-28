@@ -62,6 +62,40 @@ describe('Wave 1 WP1: Payment Integrity, Daraja Allowlist, Reconciliation & Webh
   let adminCookie: string;
 
   const createdOrderIds: string[] = [];
+  const createdExtraProductIds: string[] = [];
+  const createdExtraResourceIds: string[] = [];
+
+  async function createIsolatedResourceOffer(label: string) {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const [res] = await db
+      .insert(resources)
+      .values({
+        countryId,
+        resourceTypeId,
+        contributorId,
+        title: `${label} ${suffix}`,
+        slug: `w1-iso-${suffix}`,
+        status: 'PUBLISHED',
+        qualityLabel: 'PREMIUM',
+      })
+      .returning();
+    createdExtraResourceIds.push(res.id);
+
+    const setupSvc = new CommerceService({ db, allowSimulation: false });
+    const prod = await setupSvc.createProduct({
+      name: label,
+      productType: 'RESOURCE',
+      resourceId: res.id,
+    });
+    createdExtraProductIds.push(prod.id);
+
+    const off = await setupSvc.createOffer({
+      productId: prod.id,
+      priceMinor: 30000n,
+      commercialStatus: 'ACTIVE',
+    });
+    return { resourceId: res.id, offerId: off.id };
+  }
 
   beforeAll(async () => {
     await withDbRetry(() => runPlatformMigrations(db));
@@ -153,6 +187,12 @@ describe('Wave 1 WP1: Payment Integrity, Daraja Allowlist, Reconciliation & Webh
       await db.delete(payments).where(eq(payments.orderId, ordId)).catch(() => {});
       await db.delete(orders).where(eq(orders.id, ordId)).catch(() => {});
     }
+    for (const pid of createdExtraProductIds) {
+      await db.delete(products).where(eq(products.id, pid)).catch(() => {});
+    }
+    for (const rid of createdExtraResourceIds) {
+      await db.delete(resources).where(eq(resources.id, rid)).catch(() => {});
+    }
     if (productId) await db.delete(products).where(eq(products.id, productId)).catch(() => {});
     if (resourceId) await db.delete(resources).where(eq(resources.id, resourceId)).catch(() => {});
     if (contributorId) await db.delete(contributors).where(eq(contributors.id, contributorId)).catch(() => {});
@@ -191,8 +231,9 @@ describe('Wave 1 WP1: Payment Integrity, Daraja Allowlist, Reconciliation & Webh
       await app.ready();
 
       try {
+        const { offerId: simOfferId } = await createIsolatedResourceOffer('W1 Sim Isolation');
         const order = await prodLikeSvc.createOrder(learnerId, {
-          items: [{ offerId, quantity: 1 }],
+          items: [{ offerId: simOfferId, quantity: 1 }],
         });
         createdOrderIds.push(order.id);
 
@@ -362,8 +403,10 @@ describe('Wave 1 WP1: Payment Integrity, Daraja Allowlist, Reconciliation & Webh
         },
       });
 
+      const { resourceId: strictResId, offerId: strictOfferId } =
+        await createIsolatedResourceOffer('W1 Strict Code Isolation');
       const order = await svc.createOrder(learnerId, {
-        items: [{ offerId, quantity: 1 }],
+        items: [{ offerId: strictOfferId, quantity: 1 }],
       });
       createdOrderIds.push(order.id);
 
@@ -436,7 +479,7 @@ describe('Wave 1 WP1: Payment Integrity, Daraja Allowlist, Reconciliation & Webh
       expect(persistedPayment.verifiedReceiptNumber).toBeNull();
       expect(persistedOrder.status).toBe('PROCESSING');
       expect(['COMPLETED', 'CANCELLED', 'FAILED']).not.toContain(persistedOrder.status);
-      expect(await svc.hasEntitlement(learnerId, resourceId)).toBe(false);
+      expect(await svc.hasEntitlement(learnerId, strictResId)).toBe(false);
     });
 
     it('T-W1-MPESA-ALLOWLIST-01: validates primary Safaricom evidence for every included outcome, individually tests each included code, excludes unverified failure codes as QUERY_INCONCLUSIVE_RETRYABLE, and rejects synthetic placeholders', async () => {
@@ -687,8 +730,9 @@ describe('Wave 1 WP1: Payment Integrity, Daraja Allowlist, Reconciliation & Webh
         },
       });
 
+      const { offerId: sibOfferId } = await createIsolatedResourceOffer('W1 Sibling Race');
       const order = await svc.createOrder(learnerId, {
-        items: [{ offerId, quantity: 1 }],
+        items: [{ offerId: sibOfferId, quantity: 1 }],
       });
       createdOrderIds.push(order.id);
 
@@ -777,8 +821,9 @@ describe('Wave 1 WP1: Payment Integrity, Daraja Allowlist, Reconciliation & Webh
       await app.ready();
 
       try {
+        const { offerId: reconOfferId } = await createIsolatedResourceOffer('W1 Admin Recon');
         const order = await svc.createOrder(learnerId, {
-          items: [{ offerId, quantity: 1 }],
+          items: [{ offerId: reconOfferId, quantity: 1 }],
         });
         createdOrderIds.push(order.id);
 

@@ -78,13 +78,85 @@ export class AuthenticationRequiredError extends AuthError {
   }
 }
 
-export const UnauthenticatedError = AuthenticationRequiredError;
+export class InvalidCbcGradeError extends AuthError {
+  constructor(message = 'Invalid CBC grade designation.') {
+    super(message, 400, 'INVALID_CBC_GRADE');
+  }
+}
+
+export const CANONICAL_CBC_GRADES = [
+  'PP1', 'PP2',
+  'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6',
+  'Grade 7', 'Grade 8', 'Grade 9',
+  'Grade 10', 'Grade 11', 'Grade 12',
+] as const;
+
+export const TRANSITIONAL_GRADES = ['Form 4'] as const;
+
+export function normalizeTeacherGrade(raw: string): string {
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase().replace(/\s+/g, ' ');
+
+  // 1. Pre-Primary
+  if (lower === 'pp1' || lower === 'pre-primary 1' || lower === 'pp 1') return 'PP1';
+  if (lower === 'pp2' || lower === 'pre-primary 2' || lower === 'pp 2') return 'PP2';
+
+  // 2. CBC Grades 1 through 12
+  const gradeMatch = lower.match(/^(?:grade|g)\s*([1-9]|1[0-2])$/);
+  if (gradeMatch) {
+    return `Grade ${gradeMatch[1]}`;
+  }
+  const numMatch = lower.match(/^([1-9]|1[0-2])$/);
+  if (numMatch) {
+    return `Grade ${numMatch[1]}`;
+  }
+
+  // 3. Temporary 2027 Transitional Exception: Form 4 ONLY
+  if (lower === 'form 4' || lower === 'form-4' || lower === 'f4' || lower === 'form4') {
+    return 'Form 4';
+  }
+
+  // 4. Explicit Rejection of Legacy 8-4-4 designations (Form 1-3, Standard 1-8)
+  if (/^(?:form|f)\s*[1-3]$/.test(lower) || /^(?:form-)[1-3]$/.test(lower)) {
+    throw new InvalidCbcGradeError(
+      'Form 1, 2, and 3 are not permitted. Only Form 4 is permitted as a temporary transitional grade through 2027.',
+    );
+  }
+
+  if (/^(?:standard|std|class)\s*[1-8]$/.test(lower) || /^(?:standard-|std-)[1-8]$/.test(lower)) {
+    throw new InvalidCbcGradeError(
+      'Standard 1 through 8 are not permitted. ElimuPin uses Kenya CBC (Grade 1 through 12).',
+    );
+  }
+
+  throw new InvalidCbcGradeError(
+    `Unsupported grade: "${raw}". Must be a valid Kenya CBC grade (PP1–PP2, Grade 1–12) or Form 4 transitional.`,
+  );
+}
+
+export interface UpdateProfileInput {
+  displayName?: string;
+  phone?: string | null;
+  title?: string | null;
+  tscNumber?: string | null;
+  schoolId?: string | null;
+  countyId?: string | null;
+  subCountyId?: string | null;
+  wardId?: string | null;
+  curriculum?: string;
+  specialization?: string | null;
+  bio?: string | null;
+  selfDeclaredGrades?: string[];
+  selfDeclaredSubjects?: string[];
+  subjects?: string[];
+}
 
 export interface AuthService {
   register(input: RegisterInput): Promise<AuthResult>;
   login(input: LoginInput): Promise<AuthResult>;
   logout(rawToken: string): Promise<void>;
   validateSession(rawToken: string): Promise<SessionValidationResult | null>;
+  updateProfile?(userId: string, input: UpdateProfileInput): Promise<User>;
   changePassword?(input: ChangePasswordInput): Promise<AuthResult>;
   revokeAllUserSessions?(userId: string): Promise<number>;
 }
@@ -141,7 +213,22 @@ export class DefaultAuthService implements AuthService {
 
     try {
       return await this.db.transaction(async (tx) => {
-        // 1. Create central user profile
+        // 1. Resolve default standard_user role BEFORE inserting any rows (fails closed if missing)
+        const [standardRole] = await tx
+          .select({ id: roles.id })
+          .from(roles)
+          .where(eq(roles.slug, 'standard_user'))
+          .limit(1);
+
+        if (!standardRole) {
+          throw new AuthError(
+            'Registration failed: Default role standard_user is not configured.',
+            500,
+            'DEFAULT_ROLE_NOT_CONFIGURED',
+          );
+        }
+
+        // 2. Create central user profile
         const [user] = await tx
           .insert(users)
           .values({
@@ -151,7 +238,7 @@ export class DefaultAuthService implements AuthService {
           })
           .returning();
 
-        // 2. Create authentication identity
+        // 3. Create authentication identity
         await tx.insert(authIdentities).values({
           userId: user.id,
           provider: 'LOCAL_PASSWORD',
@@ -161,7 +248,7 @@ export class DefaultAuthService implements AuthService {
           status: 'ACTIVE',
         });
 
-        // 3. Create server-side session
+        // 4. Create server-side session
         await tx.insert(userSessions).values({
           userId: user.id,
           tokenHash,
@@ -169,22 +256,14 @@ export class DefaultAuthService implements AuthService {
           deviceMetadata: input.deviceMetadata ?? {},
         });
 
-        // 4. Assign default standard_user role atomically (Prompt 14 Correction 3)
-        const [standardRole] = await tx
-          .select({ id: roles.id })
-          .from(roles)
-          .where(eq(roles.slug, 'standard_user'))
-          .limit(1);
-
-        if (standardRole) {
-          await tx.insert(userRoles).values({
-            userId: user.id,
-            roleId: standardRole.id,
-            scopeType: null,
-            scopeId: null,
-            status: 'ACTIVE',
-          });
-        }
+        // 5. Assign default standard_user role atomically
+        await tx.insert(userRoles).values({
+          userId: user.id,
+          roleId: standardRole.id,
+          scopeType: null,
+          scopeId: null,
+          status: 'ACTIVE',
+        });
 
         return {
           user,
@@ -435,6 +514,99 @@ export class DefaultAuthService implements AuthService {
       });
 
     return { session, user };
+  }
+
+  /**
+   * Updates an authenticated teacher's profile details and self-declared specializations.
+   * Enforces CBC grade normalization and Form 4 transitional exception.
+   */
+  async updateProfile(userId: string, input: UpdateProfileInput): Promise<User> {
+    const [existing] = await this.db
+      .select()
+      .from(users)
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+      .limit(1);
+
+    if (!existing) {
+      throw new AuthenticationRequiredError('User not found.');
+    }
+
+    const currentProfileData = (existing.profileData as Record<string, any>) || {};
+    const updatedProfileData: Record<string, any> = {
+      ...currentProfileData,
+      curriculum: 'CBC',
+    };
+
+    if (input.selfDeclaredGrades !== undefined) {
+      const normalizedGrades = input.selfDeclaredGrades.map(normalizeTeacherGrade);
+      // Deduplicate preserving order
+      updatedProfileData.selfDeclaredGrades = Array.from(new Set(normalizedGrades));
+    }
+
+    if (input.selfDeclaredSubjects !== undefined || input.subjects !== undefined) {
+      const rawSubjects = input.subjects ?? input.selfDeclaredSubjects ?? [];
+      const sanitizedSubjects = rawSubjects
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2 && s.length <= 100);
+
+      // Deduplicate case-insensitively
+      const seen = new Set<string>();
+      const deduped: string[] = [];
+      for (const subj of sanitizedSubjects) {
+        const lower = subj.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          deduped.push(subj);
+        }
+      }
+      updatedProfileData.selfDeclaredSubjects = deduped.slice(0, 20);
+      updatedProfileData.subjects = deduped.slice(0, 20);
+    }
+
+    if (input.title !== undefined) {
+      updatedProfileData.title = input.title?.trim() || null;
+    }
+    if (input.specialization !== undefined) {
+      updatedProfileData.specialization = input.specialization || null;
+    }
+    if (input.tscNumber !== undefined) {
+      updatedProfileData.tscNumber = input.tscNumber?.trim() || null;
+    }
+    if (input.schoolId !== undefined) {
+      updatedProfileData.schoolId = input.schoolId || null;
+    }
+    if (input.countyId !== undefined) {
+      updatedProfileData.countyId = input.countyId || null;
+    }
+    if (input.subCountyId !== undefined) {
+      updatedProfileData.subCountyId = input.subCountyId || null;
+    }
+    if (input.wardId !== undefined) {
+      updatedProfileData.wardId = input.wardId || null;
+    }
+    if (input.bio !== undefined) {
+      updatedProfileData.bio = input.bio?.trim() || null;
+    }
+
+    const updateFields: Record<string, any> = {
+      profileData: updatedProfileData,
+      updatedAt: new Date(),
+    };
+
+    if (input.displayName !== undefined) {
+      updateFields.displayName = input.displayName.trim();
+    }
+    if (input.phone !== undefined) {
+      updateFields.phone = input.phone?.trim() || null;
+    }
+
+    const [updatedUser] = await this.db
+      .update(users)
+      .set(updateFields)
+      .where(eq(users.id, userId))
+      .returning();
+
+    return updatedUser;
   }
 
   /**

@@ -16,7 +16,8 @@ import {
   resourceFiles,
   resourceVerifications,
 } from '../../db/schemas.js';
-import type { PaginatedResult } from '../catalogue.service.js';
+import { normalizePillar, type PaginatedResult } from '../catalogue.service.js';
+import { fetchResourceCommerceSummaries } from '../commerce/resource-pricing.js';
 import { escapeRegexMetacharacters } from '../../utils/search-sanitizer.js';
 import type {
   SearchProvider,
@@ -36,7 +37,7 @@ export class PostgreSQLSearchProvider implements SearchProvider {
   constructor(private readonly db: Database = defaultDb) {}
 
   async searchResources(
-    query: SearchQuery,
+    query: SearchQuery & { pillar?: string },
   ): Promise<PaginatedResult<SearchResultItem>> {
     const page = Math.max(1, query.page || 1);
     const pageSize = Math.min(100, Math.max(1, query.pageSize || 20));
@@ -80,6 +81,16 @@ export class PostgreSQLSearchProvider implements SearchProvider {
             eq(sql`UPPER(${countries.isoCode})`, countryInput.toUpperCase()),
           )!,
         );
+      }
+    }
+
+    // Filter by Pillar (normalized canonical pillar code on resourceTypes.pillar)
+    if (query.pillar !== undefined && query.pillar !== null && query.pillar.trim().length > 0) {
+      const normalizedPillar = normalizePillar(query.pillar);
+      if (normalizedPillar) {
+        conditions.push(eq(resourceTypes.pillar, normalizedPillar));
+      } else {
+        conditions.push(sql`1 = 0`);
       }
     }
 
@@ -408,6 +419,11 @@ export class PostgreSQLSearchProvider implements SearchProvider {
       activeVerifications.map((v) => [v.resourceVersionId, v]),
     );
 
+    const commerceByResourceId = await fetchResourceCommerceSummaries(
+      this.db,
+      rows.map((r) => r.resourceId),
+    );
+
     const items: SearchResultItem[] = rows.map((row) => {
       const versionFiles = filesByVersionId.get(row.publishedVersionId) || [];
       const primaryFileRow =
@@ -522,6 +538,7 @@ export class PostgreSQLSearchProvider implements SearchProvider {
               fileSizeBytes: primaryFileRow.fileSizeBytes,
             }
           : null,
+        commerce: commerceByResourceId.get(row.resourceId),
       };
     });
 

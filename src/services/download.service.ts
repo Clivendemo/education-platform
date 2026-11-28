@@ -1,13 +1,14 @@
 import { eq, and, asc, desc, sql, lte, or, isNull, gt, notInArray } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { db } from '../db/index.js';
-import { env } from '../config/env.js';
 import { resources, resourceVersions } from '../db/schema/resource.js';
 import { resourceFiles } from '../db/schema/files.js';
 import { entitlements } from '../db/schema/commerce.js';
 import type { StorageProvider } from './storage/storage-provider.interface.js';
-import { CloudflareR2StorageProvider } from './storage/r2-storage-provider.js';
-import { MemoryStorageProvider } from './storage/memory-storage-provider.js';
+import {
+  createDefaultStorageProvider,
+  defaultStorageProvider,
+} from './storage/default-storage-provider.js';
 
 export const DEFAULT_DOWNLOAD_URL_TTL_SECONDS = 300; // 5 minutes
 export const PRIVATE_DOWNLOAD_CACHE_CONTROL = 'private, no-store';
@@ -175,7 +176,7 @@ export class DefaultDownloadService implements DownloadService {
       }
     }
 
-    // 3. Find the single active published version
+    // 3. Find the single active published version (deterministic: latest eligible version <= now)
     const [publishedVersion] = await this.db
       .select({
         id: resourceVersions.id,
@@ -186,7 +187,12 @@ export class DefaultDownloadService implements DownloadService {
         and(
           eq(resourceVersions.resourceId, resourceId),
           eq(resourceVersions.status, 'PUBLISHED'),
+          sql`${resourceVersions.publishedAt} IS NOT NULL AND ${resourceVersions.publishedAt} <= now()`,
         ),
+      )
+      .orderBy(
+        desc(resourceVersions.versionNumber),
+        desc(resourceVersions.publishedAt),
       )
       .limit(1);
 
@@ -326,31 +332,7 @@ export class DefaultDownloadService implements DownloadService {
   }
 }
 
-export function createDefaultStorageProvider(): StorageProvider {
-  if (
-    env.R2_ACCOUNT_ID &&
-    env.R2_ACCESS_KEY_ID &&
-    env.R2_SECRET_ACCESS_KEY
-  ) {
-    return new CloudflareR2StorageProvider({
-      accountId: env.R2_ACCOUNT_ID,
-      accessKeyId: env.R2_ACCESS_KEY_ID,
-      secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-      bucketName: env.R2_BUCKET_NAME,
-      endpoint: env.R2_ENDPOINT,
-    });
-  }
-
-  if (env.NODE_ENV === 'production') {
-    throw new Error(
-      'SECURITY_CONFIG_ERROR: MemoryStorageProvider fallback is strictly prohibited in production; configure Cloudflare R2 credentials.',
-    );
-  }
-
-  return new MemoryStorageProvider(env.R2_BUCKET_NAME);
-}
-
-export const defaultStorageProvider = createDefaultStorageProvider();
+export { createDefaultStorageProvider, defaultStorageProvider };
 export const defaultDownloadService: DownloadService = new DefaultDownloadService(
   db,
   defaultStorageProvider,

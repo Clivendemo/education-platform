@@ -30,9 +30,42 @@ describe('Commerce Service Unit & Functional Tests', () => {
   let testResourceId: string;
   let userAId: string;
   let userBId: string;
+  const createdResourceIds: string[] = [];
   const createdProductIds: string[] = [];
   const createdOrderIds: string[] = [];
   const createdEntitlementIds: string[] = [];
+
+  async function createIsolatedResourceAndOffer(label: string, priceMinor: bigint) {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const [r] = await withDbRetry(async () =>
+      db
+        .insert(resources)
+        .values({
+          countryId: testCountryId,
+          resourceTypeId: testResourceTypeId,
+          title: `${label} ${suffix}`,
+          slug: `comm-srv-${suffix}`,
+          status: 'PUBLISHED',
+          qualityLabel: 'PREMIUM',
+        })
+        .returning(),
+    );
+    createdResourceIds.push(r.id);
+
+    const prod = await commerceService.createProduct({
+      name: label,
+      productType: 'RESOURCE',
+      resourceId: r.id,
+    });
+    createdProductIds.push(prod.id);
+
+    const offer = await commerceService.createOffer({
+      productId: prod.id,
+      priceMinor,
+      commercialStatus: 'ACTIVE',
+    });
+    return { resource: r, prod, offer };
+  }
 
   beforeAll(async () => {
     await withDbRetry(() => setupCommerceSchema(db));
@@ -107,6 +140,11 @@ describe('Commerce Service Unit & Functional Tests', () => {
         await db.delete(products).where(eq(products.id, prodId));
       }).catch(() => {});
     }
+    for (const resId of createdResourceIds) {
+      await withDbRetry(async () => {
+        await db.delete(resources).where(eq(resources.id, resId));
+      }).catch(() => {});
+    }
     if (testResourceId) {
       await withDbRetry(async () => {
         await db.delete(resources).where(eq(resources.id, testResourceId));
@@ -173,29 +211,20 @@ describe('Commerce Service Unit & Functional Tests', () => {
 
   describe('2. Server-Authoritative Totals & Historical Price Immutability', () => {
     it('calculates order total server-side and preserves historical snapshot if offer later changes (Correction 7)', async () => {
-      const prod = await commerceService.createProduct({
-        name: 'Physics Complete Notes',
-        productType: 'RESOURCE',
-        resourceId: testResourceId,
-      });
-      createdProductIds.push(prod.id);
+      const { offer } = await createIsolatedResourceAndOffer(
+        'Physics Complete Notes',
+        20000n,
+      );
 
-      // Initial price: KES 200.00 = 20000n
-      const offer = await commerceService.createOffer({
-        productId: prod.id,
-        priceMinor: 20000n,
-        commercialStatus: 'ACTIVE',
-      });
-
-      // User places order for 2 copies: 2 * 20000 = 40000n
+      // User places single-unit order: 1 * 20000 = 20000n
       const order = await commerceService.createOrder(userAId, {
-        items: [{ offerId: offer.id, quantity: 2 }],
+        items: [{ offerId: offer.id, quantity: 1 }],
       });
       createdOrderIds.push(order.id);
 
-      expect(order.totalMinor).toBe('40000');
+      expect(order.totalMinor).toBe('20000');
       expect(order.items![0].unitPriceMinor).toBe('20000');
-      expect(order.items![0].totalMinor).toBe('40000');
+      expect(order.items![0].totalMinor).toBe('20000');
 
       // Now update the offer price to KES 350.00 = 35000n
       await withDbRetry(async () =>
@@ -207,24 +236,16 @@ describe('Commerce Service Unit & Functional Tests', () => {
 
       // Verify the preexisting order's historical snapshots remain completely unchanged
       const retrievedOrder = await commerceService.getOrderById(userAId, order.id);
-      expect(retrievedOrder.totalMinor).toBe('40000');
+      expect(retrievedOrder.totalMinor).toBe('20000');
       expect(retrievedOrder.items![0].unitPriceMinor).toBe('20000');
-      expect(retrievedOrder.items![0].totalMinor).toBe('40000');
+      expect(retrievedOrder.items![0].totalMinor).toBe('20000');
     });
 
     it('enforces order idempotency via idempotencyKey', async () => {
-      const prod = await commerceService.createProduct({
-        name: 'Idempotent Product',
-        productType: 'RESOURCE',
-        resourceId: testResourceId,
-      });
-      createdProductIds.push(prod.id);
-
-      const offer = await commerceService.createOffer({
-        productId: prod.id,
-        priceMinor: 10000n,
-        commercialStatus: 'ACTIVE',
-      });
+      const { offer } = await createIsolatedResourceAndOffer(
+        'Idempotent Product',
+        10000n,
+      );
 
       const idempotencyKey = `idem-key-${Date.now()}`;
 
@@ -246,18 +267,10 @@ describe('Commerce Service Unit & Functional Tests', () => {
 
   describe('3. Ownership Isolation', () => {
     it('prevents User B from accessing User A order', async () => {
-      const prod = await commerceService.createProduct({
-        name: 'Private Access Product',
-        productType: 'RESOURCE',
-        resourceId: testResourceId,
-      });
-      createdProductIds.push(prod.id);
-
-      const offer = await commerceService.createOffer({
-        productId: prod.id,
-        priceMinor: 12000n,
-        commercialStatus: 'ACTIVE',
-      });
+      const { offer } = await createIsolatedResourceAndOffer(
+        'Private Access Product',
+        12000n,
+      );
 
       const orderA = await commerceService.createOrder(userAId, {
         items: [{ offerId: offer.id, quantity: 1 }],

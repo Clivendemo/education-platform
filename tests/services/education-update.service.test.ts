@@ -398,4 +398,190 @@ describe('Prompt 23: Education Updates Service & Invariants', () => {
     expect(pub?.seo.robots.index).toBe(true);
     expect(pub?.seo.robots.follow).toBe(true);
   });
+
+  it('filters listPublicUpdates by curriculum UUID and slug, searches body text, and enforces unambiguous slug resolution', async () => {
+    const uniqueToken = `BodySearchToken_${Date.now()}`;
+    const sharedSlug = `shared-curr-slug-${Date.now()}`;
+
+    const [keSharedCurr] = await withDbRetry(() =>
+      db
+        .insert(curricula)
+        .values({
+          countryId: kenyaId,
+          name: `KE Shared ${Date.now()}`,
+          slug: sharedSlug,
+          status: 'ACTIVE',
+        })
+        .returning(),
+    );
+    cleanupCurriculumIds.push(keSharedCurr.id);
+
+    const [ugSharedCurr] = await withDbRetry(() =>
+      db
+        .insert(curricula)
+        .values({
+          countryId: ugandaId,
+          name: `UG Shared ${Date.now()}`,
+          slug: sharedSlug,
+          status: 'ACTIVE',
+        })
+        .returning(),
+    );
+    cleanupCurriculumIds.push(ugSharedCurr.id);
+
+    const keUpdate = await withDbRetry(() =>
+      service.createUpdate({
+        title: `Kenya Curriculum Circular ${Date.now()}`,
+        slug: `ke-curr-upd-${Date.now()}`,
+        summary: 'Summary without keyword',
+        body: `Full body details containing ${uniqueToken} for Kenyan educators.`,
+        countryId: kenyaId,
+        categoryId: testCategoryId,
+        curriculumIds: [keSharedCurr.id],
+      }),
+    );
+    cleanupUpdateIds.push(keUpdate.id);
+    await withDbRetry(() => service.publishUpdate(keUpdate.id));
+
+    const ugUpdate = await withDbRetry(() =>
+      service.createUpdate({
+        title: `Uganda Curriculum Circular ${Date.now()}`,
+        slug: `ug-curr-upd-${Date.now()}`,
+        summary: 'Summary without keyword',
+        body: 'Unrelated Ugandan curriculum text.',
+        countryId: ugandaId,
+        categoryId: testCategoryId,
+        curriculumIds: [ugSharedCurr.id],
+      }),
+    );
+    cleanupUpdateIds.push(ugUpdate.id);
+    await withDbRetry(() => service.publishUpdate(ugUpdate.id));
+
+    // Filter by curriculum UUID
+    const byUuid = await withDbRetry(() =>
+      service.listPublicUpdates({
+        country: 'ke',
+        curriculum: keSharedCurr.id,
+        pageSize: 20,
+      }),
+    );
+    expect(byUuid.data.map((u) => u.id)).toEqual([keUpdate.id]);
+
+    // Filter by curriculum slug scoped to country resolves unambiguously to Kenya curriculum
+    const byScopedSlug = await withDbRetry(() =>
+      service.listPublicUpdates({
+        country: 'ke',
+        curriculum: sharedSlug,
+        pageSize: 20,
+      }),
+    );
+    expect(byScopedSlug.data.map((u) => u.id)).toEqual([keUpdate.id]);
+
+    // Ambiguous curriculum slug without country rejects cleanly with 400 AMBIGUOUS_CURRICULUM
+    await expect(
+      service.listPublicUpdates({
+        curriculum: sharedSlug,
+      }),
+    ).rejects.toThrowError(/matches multiple active countries/i);
+
+    // Body keyword search (case-insensitive)
+    const byBodySearch = await withDbRetry(() =>
+      service.listPublicUpdates({
+        country: 'ke',
+        search: uniqueToken.toLowerCase(),
+      }),
+    );
+    expect(byBodySearch.data.map((u) => u.id)).toEqual([keUpdate.id]);
+  });
+
+  it('supports opt-in includeRegional=true with country filter while preserving default exclusion, and excludes unpublished or future-dated updates', async () => {
+    const marker = `reg-marker-${Date.now()}`;
+    const kePublished = await withDbRetry(() =>
+      service.createUpdate({
+        title: `Kenya Notice ${marker}`,
+        slug: `ke-notice-${marker}`,
+        body: `Kenya body ${marker}`,
+        countryId: kenyaId,
+        categoryId: testCategoryId,
+      }),
+    );
+    cleanupUpdateIds.push(kePublished.id);
+    await withDbRetry(() => service.publishUpdate(kePublished.id));
+
+    const regionalPublished = await withDbRetry(() =>
+      service.createUpdate({
+        title: `Regional Notice ${marker}`,
+        slug: `regional-notice-${marker}`,
+        body: `Regional body ${marker}`,
+        countryId: null,
+        categoryId: testCategoryId,
+      }),
+    );
+    cleanupUpdateIds.push(regionalPublished.id);
+    await withDbRetry(() => service.publishUpdate(regionalPublished.id));
+
+    const keDraft = await withDbRetry(() =>
+      service.createUpdate({
+        title: `Draft Notice ${marker}`,
+        slug: `draft-notice-${marker}`,
+        body: `Draft body ${marker}`,
+        countryId: kenyaId,
+      }),
+    );
+    cleanupUpdateIds.push(keDraft.id);
+
+    const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const [futurePublished] = await withDbRetry(() =>
+      db
+        .insert(educationUpdates)
+        .values({
+          title: `Future Notice ${marker}`,
+          slug: `future-notice-${marker}`,
+          body: `Future body ${marker}`,
+          countryId: kenyaId,
+          publicationStatus: 'PUBLISHED',
+          publishedAt: futureDate,
+        })
+        .returning(),
+    );
+    cleanupUpdateIds.push(futurePublished.id);
+
+    // Default country='ke' excludes regional, draft, and future-dated
+    const defaultKe = await withDbRetry(() =>
+      service.listPublicUpdates({
+        country: 'ke',
+        search: marker,
+      }),
+    );
+    expect(defaultKe.data.map((u) => u.id)).toEqual([kePublished.id]);
+
+    // Explicit includeRegional=true with country='ke' includes both Kenyan & regional updates
+    const keWithRegional = await withDbRetry(() =>
+      service.listPublicUpdates({
+        country: 'ke',
+        includeRegional: true,
+        search: marker,
+      }),
+    );
+    const returnedIds = keWithRegional.data.map((u) => u.id);
+    expect(returnedIds).toContain(kePublished.id);
+    expect(returnedIds).toContain(regionalPublished.id);
+    expect(returnedIds).not.toContain(keDraft.id);
+    expect(returnedIds).not.toContain(futurePublished.id);
+
+    // Explicit includeRegional=false without country excludes regional updates
+    const noRegionalGlobal = await withDbRetry(() =>
+      service.listPublicUpdates({
+        includeRegional: false,
+        search: marker,
+      }),
+    );
+    expect(noRegionalGlobal.data.map((u) => u.id)).toEqual([kePublished.id]);
+
+    // Future-dated update also hidden from detail slug endpoint
+    const futureSlugRes = await withDbRetry(() =>
+      service.getPublicUpdateBySlug(futurePublished.slug),
+    );
+    expect(futureSlugRes).toBeNull();
+  });
 });

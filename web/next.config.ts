@@ -30,6 +30,105 @@ export function resolveFastifyInternalOrigin(
 
 const fastifyOrigin = resolveFastifyInternalOrigin(process.env);
 
+const ALLOWED_PREVIEW_FRAME_ANCESTORS = new Set([
+  "'self'",
+  'https://*.google.com',
+  'https://aistudio.google.com',
+  'https://*.googleusercontent.com',
+  'https://localhost.corp.google.com:26001',
+]);
+
+export interface SecurityHeaderEntry {
+  key: string;
+  value: string;
+}
+
+function resolveValidatedPreviewFrameAncestors(rawCsp: string | undefined): string | null {
+  if (!rawCsp) {
+    return null;
+  }
+
+  const trimmed = rawCsp.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) {
+    return null;
+  }
+
+  const directives = trimmed
+    .split(';')
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (directives.length !== 1) {
+    return null;
+  }
+
+  const tokens = directives[0].split(/\s+/);
+  if (tokens[0]?.toLowerCase() !== 'frame-ancestors' || tokens.length < 2) {
+    return null;
+  }
+
+  const sources = tokens.slice(1);
+  for (const source of sources) {
+    if (!ALLOWED_PREVIEW_FRAME_ANCESTORS.has(source)) {
+      return null;
+    }
+  }
+
+  return `frame-ancestors ${sources.join(' ')}`;
+}
+
+export function resolveSecurityHeaders(
+  envMap: NodeJS.ProcessEnv = process.env,
+): SecurityHeaderEntry[] {
+  const baseHeaders: SecurityHeaderEntry[] = [
+    {
+      key: 'X-Content-Type-Options',
+      value: 'nosniff',
+    },
+    {
+      key: 'Referrer-Policy',
+      value: 'strict-origin-when-cross-origin',
+    },
+    {
+      key: 'Permissions-Policy',
+      value: 'camera=(), microphone=(), geolocation=()',
+    },
+  ];
+
+  // Production unconditionally retains strict clickjacking protection.
+  if (envMap.NODE_ENV === 'production') {
+    return [
+      ...baseHeaders,
+      {
+        key: 'X-Frame-Options',
+        value: 'DENY',
+      },
+    ];
+  }
+
+  const validatedFrameAncestors = resolveValidatedPreviewFrameAncestors(
+    envMap.CSP_HEADER_VALUE,
+  );
+
+  if (validatedFrameAncestors) {
+    return [
+      ...baseHeaders,
+      {
+        key: 'Content-Security-Policy',
+        value: validatedFrameAncestors,
+      },
+    ];
+  }
+
+  return [
+    ...baseHeaders,
+    {
+      key: 'X-Frame-Options',
+      value: 'DENY',
+    },
+  ];
+}
+
 const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR || '.next',
   outputFileTracingRoot: webRootDir,
@@ -63,24 +162,7 @@ const nextConfig: NextConfig = {
     return [
       {
         source: '/:path*',
-        headers: [
-          {
-            key: 'X-Content-Type-Options',
-            value: 'nosniff',
-          },
-          {
-            key: 'X-Frame-Options',
-            value: 'DENY',
-          },
-          {
-            key: 'Referrer-Policy',
-            value: 'strict-origin-when-cross-origin',
-          },
-          {
-            key: 'Permissions-Policy',
-            value: 'camera=(), microphone=(), geolocation=()',
-          },
-        ],
+        headers: resolveSecurityHeaders(process.env),
       },
     ];
   },

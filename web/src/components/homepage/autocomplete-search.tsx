@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState, useId } from 'react';
+import { useRouter } from 'next/navigation';
 import type { AutocompleteResponse, AutocompleteSuggestion } from '@/lib/api/types';
 
 export interface AutocompleteSearchProps {
@@ -8,16 +9,30 @@ export interface AutocompleteSearchProps {
   className?: string;
 }
 
+function useSafeRouter() {
+  try {
+    return useRouter();
+  } catch {
+    return {
+      push: (url: string) => {
+        if (typeof window !== 'undefined') {
+          window.location.assign(url);
+        }
+      },
+    };
+  }
+}
+
 export function AutocompleteSearch({
   country = 'ke',
   className = '',
 }: AutocompleteSearchProps) {
+  const router = useSafeRouter();
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState<AutocompleteSuggestion[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
-  const [searchFeedback, setSearchFeedback] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -101,20 +116,18 @@ export function AutocompleteSearch({
     setQuery(suggestion.text);
     setIsOpen(false);
     setHighlightedIndex(-1);
-    setSearchFeedback(
-      `Selected "${suggestion.text}". Full catalogue discovery will be activated in Phase 3.`,
-    );
+    const targetUrl = `/${country}/resources?q=${encodeURIComponent(suggestion.text.trim())}`;
+    router.push(targetUrl);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setIsOpen(false);
     const trimmed = query.trim();
-    if (trimmed.length > 0) {
-      setSearchFeedback(
-        `Search for "${trimmed}" recorded. Full faceted catalogue search will be activated in Phase 3.`,
-      );
-    }
+    const targetUrl = trimmed.length > 0
+      ? `/${country}/resources?q=${encodeURIComponent(trimmed)}`
+      : `/${country}/resources`;
+    router.push(targetUrl);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -146,6 +159,12 @@ export function AutocompleteSearch({
     }
   };
 
+  const liveAnnouncement = isLoading
+    ? 'Searching curriculum materials...'
+    : isOpen && suggestions.length > 0
+      ? `${suggestions.length} search ${suggestions.length === 1 ? 'suggestion' : 'suggestions'} available.`
+      : '';
+
   return (
     <div ref={containerRef} className={`relative w-full ${className}`.trim()}>
       <form onSubmit={handleSubmit} className="flex flex-col gap-2">
@@ -155,14 +174,13 @@ export function AutocompleteSearch({
         >
           Search Kenyan Educational Materials
         </label>
-        <div className="relative flex items-center">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-stretch">
           <input
             id={inputId}
             type="search"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
-              setSearchFeedback(null);
             }}
             onKeyDown={handleKeyDown}
             onFocus={() => {
@@ -181,16 +199,20 @@ export function AutocompleteSearch({
             }
             autoComplete="off"
             placeholder="Search CBC grades, KCSE past papers, schemes of work..."
-            className="min-h-12 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 pr-24 text-base text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="min-h-12 w-full min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-base text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           />
           <button
             type="submit"
-            className="absolute right-1.5 inline-flex min-h-9 items-center justify-center rounded-md bg-[var(--accent-primary)] px-4 text-xs font-semibold text-[var(--text-on-accent)] transition-colors hover:bg-[var(--accent-primary-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            className="inline-flex min-h-11 w-full shrink-0 items-center justify-center rounded-lg bg-[var(--accent-primary)] px-5 py-2.5 text-sm font-semibold whitespace-nowrap text-[var(--text-on-accent)] transition-colors hover:bg-[var(--accent-primary-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)] sm:min-h-12 sm:w-auto sm:px-6"
           >
             {isLoading ? 'Searching...' : 'Search'}
           </button>
         </div>
       </form>
+
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
 
       {isOpen && suggestions.length > 0 ? (
         <ul
@@ -217,18 +239,18 @@ export function AutocompleteSearch({
                 aria-selected={isHighlighted}
                 onMouseEnter={() => setHighlightedIndex(index)}
                 onClick={() => handleSelectSuggestion(item)}
-                className={`flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-sm transition-colors ${
+                className={`flex min-h-11 cursor-pointer flex-col items-start gap-1.5 px-4 py-2.5 text-sm transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-3 ${
                   isHighlighted
-                    ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                    ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)] ring-2 ring-inset ring-[var(--focus-ring)]'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <div className="flex flex-col min-w-0">
-                  <span className="font-medium truncate text-[var(--text-primary)]">
+                <div className="flex min-w-0 flex-col">
+                  <span className="font-medium break-words text-[var(--text-primary)]">
                     {item.text}
                   </span>
                   {contextText ? (
-                    <span className="text-xs text-[var(--text-muted)] truncate">
+                    <span className="text-xs break-words text-[var(--text-muted)]">
                       {contextText}
                     </span>
                   ) : null}
@@ -240,15 +262,6 @@ export function AutocompleteSearch({
             );
           })}
         </ul>
-      ) : null}
-
-      {searchFeedback ? (
-        <p
-          role="status"
-          className="mt-2 text-xs font-medium text-[var(--accent-secondary)]"
-        >
-          {searchFeedback}
-        </p>
       ) : null}
     </div>
   );

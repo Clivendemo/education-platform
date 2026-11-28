@@ -16,10 +16,35 @@ import {
   resourceFiles,
   resourceVerifications,
 } from '../db/schemas.js';
+import {
+  fetchResourceCommerceSummaries,
+  type ResourceCommerceSummary,
+} from './commerce/resource-pricing.js';
 
 type Database = typeof defaultDb;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export const CANONICAL_PILLARS = [
+  'PAST_PAPERS',
+  'LESSON_PLANS',
+  'SCHEMES_OF_WORK',
+  'NOTES_REVISION',
+  'SCHOOL_DOCUMENTS',
+  'ACADEMIC_CALENDAR',
+  'EDUCATION_UPDATES',
+  'TEACHER_RESOURCES',
+] as const;
+
+export type CanonicalPillar = (typeof CANONICAL_PILLARS)[number];
+
+export function normalizePillar(raw?: string | null): CanonicalPillar | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().toUpperCase().replace(/[-\s]+/g, '_');
+  return (CANONICAL_PILLARS as readonly string[]).includes(cleaned)
+    ? (cleaned as CanonicalPillar)
+    : null;
+}
 
 export interface CatalogueFileMetadata {
   id: string;
@@ -116,6 +141,7 @@ export interface CatalogueResourceSummary {
     mimeType: string;
     fileSizeBytes: number;
   } | null;
+  commerce?: ResourceCommerceSummary;
 }
 
 export interface CatalogueResourceDetail extends CatalogueResourceSummary {
@@ -126,6 +152,7 @@ export interface CatalogueResourceDetail extends CatalogueResourceSummary {
 
 export interface ListCatalogueParams {
   country?: string;
+  pillar?: string;
   resourceType?: string;
   curriculum?: string;
   curriculumVersion?: string;
@@ -158,6 +185,10 @@ export interface CatalogueService {
     params?: ListCatalogueParams,
   ): Promise<PaginatedResult<CatalogueResourceSummary>>;
   getCatalogueResourceById(id: string): Promise<CatalogueResourceDetail | null>;
+  getCatalogueResourceByIdOrSlug?(
+    identifier: string,
+    country?: string,
+  ): Promise<CatalogueResourceDetail | null>;
 }
 
 export class DbCatalogueService implements CatalogueService {
@@ -191,6 +222,16 @@ export class DbCatalogueService implements CatalogueService {
             eq(sql`UPPER(${countries.isoCode})`, countryInput.toUpperCase()),
           )!,
         );
+      }
+    }
+
+    // Filter by Pillar (normalized canonical pillar code on resourceTypes.pillar)
+    if (params.pillar !== undefined && params.pillar !== null && params.pillar.trim().length > 0) {
+      const normalizedPillar = normalizePillar(params.pillar);
+      if (normalizedPillar) {
+        conditions.push(eq(resourceTypes.pillar, normalizedPillar));
+      } else {
+        conditions.push(sql`1 = 0`);
       }
     }
 
@@ -535,6 +576,11 @@ export class DbCatalogueService implements CatalogueService {
       activeVerifications.map((v) => [v.resourceVersionId, v]),
     );
 
+    const commerceByResourceId = await fetchResourceCommerceSummaries(
+      this.db,
+      rows.map((r) => r.resourceId),
+    );
+
     const data: CatalogueResourceSummary[] = rows.map((row) => {
       const versionFiles = filesByVersionId.get(row.versionId) || [];
       const primary =
@@ -648,6 +694,7 @@ export class DbCatalogueService implements CatalogueService {
               fileSizeBytes: primary.fileSizeBytes,
             }
           : null,
+        commerce: commerceByResourceId.get(row.resourceId),
       };
     });
 
@@ -665,6 +712,36 @@ export class DbCatalogueService implements CatalogueService {
   async getCatalogueResourceById(
     id: string,
   ): Promise<CatalogueResourceDetail | null> {
+    return this.getCatalogueResourceByIdOrSlug(id);
+  }
+
+  async getCatalogueResourceByIdOrSlug(
+    identifier: string,
+    country: string = 'ke',
+  ): Promise<CatalogueResourceDetail | null> {
+    const trimmedId = identifier.trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedId);
+
+    const conditions = [
+      eq(resources.status, 'PUBLISHED'),
+      eq(resourceVersions.status, 'PUBLISHED'),
+      eq(countries.status, 'ACTIVE'),
+      eq(resourceTypes.status, 'ACTIVE'),
+      sql`${resourceVersions.publishedAt} IS NOT NULL AND ${resourceVersions.publishedAt} <= now()`,
+    ];
+
+    if (isUuid) {
+      conditions.push(eq(resources.id, trimmedId));
+    } else {
+      conditions.push(
+        eq(sql`LOWER(${resources.slug})`, trimmedId.toLowerCase()),
+        or(
+          eq(sql`LOWER(${countries.urlPrefix})`, country.trim().toLowerCase()),
+          eq(sql`UPPER(${countries.isoCode})`, country.trim().toUpperCase()),
+        )!,
+      );
+    }
+
     const [row] = await this.db
       .select({
         resourceId: resources.id,
@@ -751,15 +828,10 @@ export class DbCatalogueService implements CatalogueService {
       .leftJoin(pathways, eq(pathways.id, resources.pathwayId))
       .leftJoin(subjects, eq(subjects.id, resources.subjectId))
       .leftJoin(topics, eq(topics.id, resources.topicId))
-      .where(
-        and(
-          eq(resources.id, id),
-          eq(resources.status, 'PUBLISHED'),
-          eq(resourceVersions.status, 'PUBLISHED'),
-          eq(countries.status, 'ACTIVE'),
-          eq(resourceTypes.status, 'ACTIVE'),
-          sql`${resourceVersions.publishedAt} IS NOT NULL AND ${resourceVersions.publishedAt} <= now()`,
-        ),
+      .where(and(...conditions))
+      .orderBy(
+        desc(resourceVersions.versionNumber),
+        desc(resourceVersions.publishedAt),
       )
       .limit(1);
 
@@ -808,6 +880,10 @@ export class DbCatalogueService implements CatalogueService {
 
     const isVerified = !!verification || row.resourceQualityLabel === 'VERIFIED';
     const isPremium = row.resourceQualityLabel === 'PREMIUM';
+
+    const commerceByResourceId = await fetchResourceCommerceSummaries(this.db, [
+      row.resourceId,
+    ]);
 
     return {
       id: row.resourceId,
@@ -916,6 +992,7 @@ export class DbCatalogueService implements CatalogueService {
           }
         : null,
       files,
+      commerce: commerceByResourceId.get(row.resourceId),
     };
   }
 }

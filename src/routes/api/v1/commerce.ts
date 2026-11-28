@@ -46,11 +46,17 @@ export interface CommerceRouteOptions {
 
 const CheckoutItemSchema = z.object({
   offerId: z.string().uuid(),
-  quantity: z.number().int().min(1).default(1),
+  quantity: z
+    .number()
+    .int()
+    .refine((val) => val === 1, 'Quantity must be exactly 1 per resource checkout.')
+    .default(1),
 });
 
 const CheckoutBodySchema = z.object({
-  items: z.array(CheckoutItemSchema).min(1, 'At least one item is required'),
+  items: z
+    .array(CheckoutItemSchema)
+    .length(1, 'Checkout requires exactly one resource item.'),
   idempotencyKey: z.string().max(100).optional(),
 });
 

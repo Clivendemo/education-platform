@@ -236,7 +236,7 @@ describe('Commerce HTTP Route Integration Tests', () => {
         url: '/api/v1/checkout',
         headers: { cookie: getCookieA() },
         payload: {
-          items: [{ offerId: testOfferId, quantity: 2 }],
+          items: [{ offerId: testOfferId, quantity: 1 }],
         },
       });
 
@@ -244,11 +244,11 @@ describe('Commerce HTTP Route Integration Tests', () => {
       const json = res.json();
       expect(json.data.id).toBeDefined();
       expect(json.data.currencyCode).toBe('KES');
-      expect(json.data.totalMinor).toBe('40000');
+      expect(json.data.totalMinor).toBe('20000');
       expect(json.data.status).toBe('PENDING');
       expect(json.data.items.length).toBe(1);
       expect(json.data.items[0].unitPriceMinor).toBe('20000');
-      expect(json.data.items[0].totalMinor).toBe('40000');
+      expect(json.data.items[0].totalMinor).toBe('20000');
 
       createdOrderId = json.data.id;
       createdOrderIds.push(createdOrderId);
@@ -264,7 +264,7 @@ describe('Commerce HTTP Route Integration Tests', () => {
       expect(res.statusCode).toBe(200);
       const json = res.json();
       expect(json.data.id).toBe(createdOrderId);
-      expect(json.data.totalMinor).toBe('40000');
+      expect(json.data.totalMinor).toBe('20000');
     });
 
     it('GET /api/v1/me/orders lists orders for authenticated user', async () => {
@@ -293,7 +293,7 @@ describe('Commerce HTTP Route Integration Tests', () => {
       expect(res.statusCode).toBe(201);
       const json = res.json();
       expect(json.data.payment.id).toBeDefined();
-      expect(json.data.payment.amountMinor).toBe('40000');
+      expect(json.data.payment.amountMinor).toBe('20000');
       expect(json.data.payment.status).toBe('PENDING');
       expect(json.data.payment.providerReference).toBeNull();
       expect(json.data.order.status).toBe('PROCESSING');
@@ -311,7 +311,7 @@ describe('Commerce HTTP Route Integration Tests', () => {
       expect(res.statusCode).toBe(200);
       const json = res.json();
       expect(json.data.id).toBe(createdPaymentId);
-      expect(json.data.amountMinor).toBe('40000');
+      expect(json.data.amountMinor).toBe('20000');
       expect(json.data.providerReference).toBeNull();
     });
 
@@ -354,22 +354,23 @@ describe('Commerce HTTP Route Integration Tests', () => {
   });
 
   describe('4. Cross-User Isolation & Security Invariants', () => {
-    it('prevents User B from accessing User A order (403 FORBIDDEN)', async () => {
+    it('prevents User A from accessing unentitled User B order (403 FORBIDDEN)', async () => {
       const orderRes = await app.inject({
         method: 'POST',
         url: '/api/v1/checkout',
-        headers: { cookie: getCookieA() },
+        headers: { cookie: getCookieB() },
         payload: {
           items: [{ offerId: testOfferId, quantity: 1 }],
         },
       });
-      const orderAId = orderRes.json().data.id;
-      createdOrderIds.push(orderAId);
+      expect(orderRes.statusCode).toBe(201);
+      const orderBId = orderRes.json().data.id;
+      createdOrderIds.push(orderBId);
 
       const res = await app.inject({
         method: 'GET',
-        url: `/api/v1/orders/${orderAId}`,
-        headers: { cookie: getCookieB() },
+        url: `/api/v1/orders/${orderBId}`,
+        headers: { cookie: getCookieA() },
       });
 
       expect(res.statusCode).toBe(403);

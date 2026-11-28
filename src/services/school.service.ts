@@ -1,4 +1,4 @@
-import { eq, and, or, sql, count } from 'drizzle-orm';
+import { eq, and, or, sql, count, ilike } from 'drizzle-orm';
 import { db as defaultDb } from '../db/index.js';
 import {
   schools,
@@ -36,9 +36,12 @@ export interface ListSchoolsParams {
   country?: string;
   countryId?: string;
   administrativeAreaId?: string;
+  countyId?: string;
+  q?: string;
   schoolType?: string;
   page?: number;
   pageSize?: number;
+  limit?: number;
 }
 
 export interface ListSchoolsResult {
@@ -61,7 +64,8 @@ export class DbSchoolService implements SchoolService {
 
   async listSchools(params: ListSchoolsParams): Promise<ListSchoolsResult> {
     const page = Math.max(1, params.page ?? 1);
-    const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 20));
+    const effectiveLimit = params.limit ?? params.pageSize ?? 20;
+    const pageSize = Math.min(100, Math.max(1, effectiveLimit));
     const offset = (page - 1) * pageSize;
 
     // Base conditions: public API only returns ACTIVE schools
@@ -91,9 +95,15 @@ export class DbSchoolService implements SchoolService {
       conditions.push(eq(schools.countryId, params.countryId));
     }
 
-    if (params.administrativeAreaId) {
+    const areaFilterId = params.administrativeAreaId ?? params.countyId;
+    if (areaFilterId) {
+      conditions.push(eq(schools.administrativeAreaId, areaFilterId));
+    }
+
+    if (params.q && params.q.trim().length > 0) {
+      const pattern = `%${params.q.trim()}%`;
       conditions.push(
-        eq(schools.administrativeAreaId, params.administrativeAreaId),
+        or(ilike(schools.name, pattern), ilike(schools.code, pattern))!,
       );
     }
 

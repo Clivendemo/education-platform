@@ -14,18 +14,200 @@ const { Pool } = pg;
 let poolInstance: pg.Pool | null = null;
 let dbInstance: NodePgDatabase<typeof schemas> | null = null;
 
+const LOOPBACK_TEST_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+const FORBIDDEN_TEST_DATABASE_NAMES = new Set([
+  'postgres',
+  'template0',
+  'template1',
+  'education_platform',
+  'elimupin',
+  'defaultdb',
+  'neondb',
+  'main',
+  'app',
+  'db',
+  'database',
+  'dev',
+  'development',
+  'stage',
+  'staging',
+  'prod',
+  'production',
+  'live',
+]);
+
+const FORBIDDEN_TEST_DATABASE_TOKENS = new Set([
+  'prod',
+  'production',
+  'staging',
+  'stage',
+  'live',
+  'dev',
+  'development',
+]);
+
+const ALLOWED_DISPOSABLE_DATABASE_TOKENS = new Set([
+  'test',
+  'tests',
+  'testing',
+  'disposable',
+  'verify',
+  'verification',
+]);
+
+export interface DatabaseConnectionSelectionInput {
+  nodeEnv?: string;
+  vitest?: string;
+  databaseTestUrl?: string;
+  databaseUrl?: string;
+}
+
+function normalizeDatabaseEndpoint(rawUrl: string): {
+  hostname: string;
+  port: string;
+  dbName: string;
+} | null {
+  try {
+    const parsed = new URL(rawUrl);
+    return {
+      hostname: parsed.hostname.toLowerCase(),
+      port: parsed.port || '5432',
+      dbName: decodeURIComponent(parsed.pathname.replace(/^\/+/, '')),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves and validates the PostgreSQL connection URI without logging or echoing secrets.
+ * In test mode (`NODE_ENV === 'test'` or `VITEST === 'true'`), requires `DATABASE_TEST_URL`,
+ * forbids any fallback to `DATABASE_URL`, and validates loopback host + disposable DB naming.
+ */
+export function resolveDatabaseConnectionString(
+  input: DatabaseConnectionSelectionInput = {
+    nodeEnv: process.env.NODE_ENV === 'test' ? 'test' : env.NODE_ENV,
+    vitest: process.env.VITEST,
+    databaseTestUrl: env.DATABASE_TEST_URL,
+    databaseUrl: env.DATABASE_URL,
+  },
+): { connectionString: string; isTest: boolean } {
+  const isTest = input.nodeEnv === 'test' || input.vitest === 'true';
+
+  if (!isTest) {
+    if (!input.databaseUrl) {
+      throw new Error('DATABASE_URL is not configured.');
+    }
+    return { connectionString: input.databaseUrl, isTest: false };
+  }
+
+  const rawTestUrl = input.databaseTestUrl?.trim();
+  if (!rawTestUrl) {
+    throw new Error(
+      'Test mode requires DATABASE_TEST_URL to be configured; fallback to DATABASE_URL is forbidden.',
+    );
+  }
+
+  const rawDatabaseUrl = input.databaseUrl?.trim();
+  if (rawDatabaseUrl && rawTestUrl === rawDatabaseUrl) {
+    throw new Error(
+      'Test mode rejects DATABASE_TEST_URL because it must not equal DATABASE_URL.',
+    );
+  }
+
+  let parsedTestUrl: URL;
+  try {
+    parsedTestUrl = new URL(rawTestUrl);
+  } catch {
+    throw new Error('Test mode DATABASE_TEST_URL must be a valid PostgreSQL connection URI.');
+  }
+
+  if (parsedTestUrl.protocol !== 'postgres:' && parsedTestUrl.protocol !== 'postgresql:') {
+    throw new Error(
+      'Test mode DATABASE_TEST_URL must use the postgres:// or postgresql:// scheme.',
+    );
+  }
+
+  const hostname = parsedTestUrl.hostname.toLowerCase();
+  if (!hostname || !LOOPBACK_TEST_HOSTS.has(hostname)) {
+    throw new Error(
+      'Test mode DATABASE_TEST_URL must target an approved loopback host (localhost, 127.0.0.1, or ::1).',
+    );
+  }
+
+  const rawPath = parsedTestUrl.pathname.replace(/^\/+/, '');
+  if (!rawPath || rawPath.includes('/')) {
+    throw new Error(
+      'Test mode DATABASE_TEST_URL must specify a single PostgreSQL database name in its path.',
+    );
+  }
+
+  let dbName: string;
+  try {
+    dbName = decodeURIComponent(rawPath);
+  } catch {
+    throw new Error('Test mode DATABASE_TEST_URL contains an invalid database pathname.');
+  }
+
+  if (!/^[a-zA-Z0-9_.-]+$/.test(dbName)) {
+    throw new Error('Test mode DATABASE_TEST_URL database name contains unsupported characters.');
+  }
+
+  const dbNameLower = dbName.toLowerCase();
+  if (FORBIDDEN_TEST_DATABASE_NAMES.has(dbNameLower)) {
+    throw new Error(
+      'Test mode DATABASE_TEST_URL rejects generic or production-like database names.',
+    );
+  }
+
+  const tokens = dbNameLower.split(/[_.-]+/).filter(Boolean);
+  if (tokens.some((token) => FORBIDDEN_TEST_DATABASE_TOKENS.has(token))) {
+    throw new Error(
+      'Test mode DATABASE_TEST_URL rejects non-test environment tokens in database name.',
+    );
+  }
+
+  const hasDisposableMarker = tokens.some(
+    (token) =>
+      ALLOWED_DISPOSABLE_DATABASE_TOKENS.has(token) ||
+      /^(?:test|testing|disposable|verify|verification)(?:db)?$/.test(token),
+  );
+  if (!hasDisposableMarker) {
+    throw new Error(
+      'Test mode DATABASE_TEST_URL must identify a test, disposable, or verification database.',
+    );
+  }
+
+  if (rawDatabaseUrl) {
+    const normalizedTestEndpoint = normalizeDatabaseEndpoint(rawTestUrl);
+    const normalizedDatabaseEndpoint = normalizeDatabaseEndpoint(rawDatabaseUrl);
+    if (
+      normalizedTestEndpoint &&
+      normalizedDatabaseEndpoint &&
+      normalizedTestEndpoint.hostname === normalizedDatabaseEndpoint.hostname &&
+      normalizedTestEndpoint.port === normalizedDatabaseEndpoint.port &&
+      normalizedTestEndpoint.dbName.toLowerCase() ===
+        normalizedDatabaseEndpoint.dbName.toLowerCase()
+    ) {
+      throw new Error(
+        'Test mode rejects DATABASE_TEST_URL because it targets the same database endpoint as DATABASE_URL.',
+      );
+    }
+  }
+
+  return { connectionString: rawTestUrl, isTest: true };
+}
+
 /**
  * Returns the singleton pg.Pool instance, initializing it lazily on first access.
  */
 export function getDatabasePool(): pg.Pool {
   if (!poolInstance) {
-    if (!env.DATABASE_URL) {
-      throw new Error('DATABASE_URL is not configured.');
-    }
+    const { connectionString, isTest } = resolveDatabaseConnectionString();
 
-    const isTest = env.NODE_ENV === 'test' || process.env.VITEST === 'true';
     poolInstance = new Pool({
-      connectionString: env.DATABASE_URL,
+      connectionString,
       min: isTest ? 0 : env.DATABASE_POOL_MIN,
       max: isTest ? 10 : env.DATABASE_POOL_MAX,
       idleTimeoutMillis: isTest ? 30000 : 15000,
@@ -102,10 +284,12 @@ export interface DatabaseHealthResult {
  * Ensures connection strings and credentials are never leaked in error messages.
  */
 export async function checkDatabaseHealth(): Promise<DatabaseHealthResult> {
-  if (!env.DATABASE_URL) {
+  try {
+    resolveDatabaseConnectionString();
+  } catch (error) {
     return {
       status: 'unhealthy',
-      error: 'DATABASE_URL is not configured.',
+      error: error instanceof Error ? error.message : 'Database configuration is invalid.',
     };
   }
 

@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import React from 'react';
 import { VisualPlaceholder } from '@/components/ui/visual-placeholder';
 import { AutocompleteSearch } from './autocomplete-search';
@@ -11,11 +12,11 @@ export function HeroSection({ country = 'ke' }: HeroSectionProps) {
     <section
       id="search"
       aria-labelledby="hero-heading"
-      className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12"
+      className="grid grid-cols-1 items-center gap-6 sm:gap-8 lg:grid-cols-12 lg:gap-10"
     >
       <div className="space-y-6 lg:col-span-6">
         <p className="text-xs font-semibold tracking-wider uppercase text-[var(--accent-secondary)]">
-          Kenya National Curriculum Infrastructure · Phase 2
+          Kenya CBC &amp; 8-4-4 Curriculum Platform
         </p>
         <h1
           id="hero-heading"
@@ -34,17 +35,17 @@ export function HeroSection({ country = 'ke' }: HeroSectionProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
-          <a
-            href="#pillars"
+          <Link
+            href={`/${country}/resources`}
             className="inline-flex min-h-11 items-center justify-center rounded-lg bg-[var(--accent-primary)] px-5 py-2.5 text-sm font-semibold whitespace-nowrap shrink-0 text-[var(--text-on-accent)] transition-colors hover:bg-[var(--accent-primary-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
-            Explore Content Pillars
-          </a>
+            Explore Resources
+          </Link>
           <a
-            href="#trending"
+            href="#pillars"
             className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-5 py-2.5 text-sm font-semibold whitespace-nowrap shrink-0 text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
-            View Trending Resources
+            Explore Content Pillars
           </a>
         </div>
       </div>
@@ -53,9 +54,9 @@ export function HeroSection({ country = 'ke' }: HeroSectionProps) {
         <VisualPlaceholder
           aspectRatio="16:9"
           slot="homepage-hero"
-          label="Kenyan secondary classroom collaborative lesson desk placeholder frame"
-          captionTitle="National Curriculum Focal Frame"
-          captionMeta="16:9 · Verified Placeholder"
+          label="Kenyan secondary classroom collaborative lesson desk illustration"
+          captionTitle="National Curriculum Resource Hub"
+          captionMeta="CBC &amp; 8-4-4 · Kenya"
         />
       </div>
     </section>

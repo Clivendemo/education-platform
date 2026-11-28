@@ -73,10 +73,8 @@ export async function KenyaHomepage() {
     fetchActiveResourceTypes(),
   ]);
 
-  const hasData = homepageResult.data !== null;
-
   return (
-    <div className="space-y-16">
+    <div className="space-y-10 sm:space-y-14 lg:space-y-16">
       {/* Zone 1: Hero Section with Integrated Search */}
       <HeroSection country="ke" />
 
@@ -84,7 +82,7 @@ export async function KenyaHomepage() {
       <PillarGrid resourceTypes={resourceTypes} />
 
       {/* Zone 3: 6 Canonical Dynamic Homepage Slots OR Honest Degraded State */}
-      {hasData ? (
+      {homepageResult.data !== null ? (
         <SlotSectionRenderer sections={homepageResult.data.sections} />
       ) : (
         <section

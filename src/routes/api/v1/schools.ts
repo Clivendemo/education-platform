@@ -11,12 +11,14 @@ export interface SchoolsRouteOptions {
 }
 
 const ListSchoolsQuerySchema = z.object({
+  q: z.string().trim().max(120, 'Search query cannot exceed 120 characters').optional(),
   country: z.string().optional(),
   countryId: z.string().uuid('Invalid country UUID').optional(),
   administrativeAreaId: z
     .string()
     .uuid('Invalid administrative area UUID')
     .optional(),
+  countyId: z.string().uuid('Invalid county UUID').optional(),
   schoolType: z
     .enum(SCHOOL_TYPES, {
       errorMap: () => ({
@@ -31,6 +33,12 @@ const ListSchoolsQuerySchema = z.object({
     .min(1, 'pageSize must be at least 1')
     .max(100, 'pageSize cannot exceed 100')
     .default(20),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1, 'limit must be at least 1')
+    .max(100, 'limit cannot exceed 100')
+    .optional(),
 });
 
 const SchoolIdParamSchema = z.object({
@@ -45,7 +53,7 @@ export const schoolsRoutes: FastifyPluginAsync<SchoolsRouteOptions> = async (
 
   /**
    * GET /api/v1/schools
-   * Returns paginated active schools, filterable by country, administrativeAreaId, and schoolType.
+   * Returns paginated active schools, filterable by q, country, countyId, administrativeAreaId, and schoolType.
    */
   fastify.get('/schools', async (request, reply) => {
     const queryResult = ListSchoolsQuerySchema.safeParse(request.query);
@@ -60,16 +68,19 @@ export const schoolsRoutes: FastifyPluginAsync<SchoolsRouteOptions> = async (
       });
     }
 
-    const { country, countryId, administrativeAreaId, schoolType, page, pageSize } =
+    const { q, country, countryId, administrativeAreaId, countyId, schoolType, page, pageSize, limit } =
       queryResult.data;
 
     const result = await service.listSchools({
+      q,
       country,
       countryId,
       administrativeAreaId,
+      countyId,
       schoolType,
       page,
       pageSize,
+      limit,
     });
 
     return reply.status(200).send(result);

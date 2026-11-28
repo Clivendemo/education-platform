@@ -16,10 +16,39 @@ import {
   ApiClientError,
   type AnalyticsEventInput,
   type AnalyticsEventResponseDto,
+  type AnonymousCalendarSessionDto,
   type ApiErrorEnvelope,
   type ApiSuccessEnvelope,
+  type CalendarActionSuccessDto,
+  type CalendarEventItemDto,
+  type CalendarEventTypeDto,
+  type CalendarExportInput,
+  type CalendarExportResponseDto,
+  type CalendarFilterParams,
+  type CalendarTransferResponseDto,
+  type CalendarViewDto,
+  type ChangePasswordRequestDto,
+  type ChangePasswordResponseDto,
   type CheckoutOrderDto,
   type CheckoutOrderInput,
+  type CreateCalendarEventInput,
+  type EducationUpdateCategoryDto,
+  type EntitlementDto,
+  type InitiatePaymentInput,
+  type InitiatePaymentResponseDto,
+  type NotificationPreferencesDto,
+  type OfficialCalendarEventDetailDto,
+  type OfficialCalendarQueryParams,
+  type OfficialCalendarResponseDto,
+  type OrderDto,
+  type PaginatedUpdatesResponseDto,
+  type PaymentDto,
+  type ProductDto,
+  type PublicUpdateDetailDto,
+  type PublicUpdateSummaryDto,
+  type PublicUpdatesQueryParams,
+  type UpdateCalendarEventInput,
+  type UpdateNotificationPreferencesRequestDto,
 } from './types';
 
 const RETRYABLE_CSRF_ERROR_CODES = new Set<string>([
@@ -53,6 +82,18 @@ export class BrowserApiClient {
   }
 
   public async request<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+    return this.dispatchRequest<T>(path, options, true);
+  }
+
+  public async requestEnvelope<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+    return this.dispatchRequest<T>(path, options, false);
+  }
+
+  private async dispatchRequest<T>(
+    path: string,
+    options: ApiRequestOptions,
+    unwrapDataEnvelope: boolean,
+  ): Promise<T> {
     const method = (options.method ?? 'GET').toUpperCase() as NonNullable<
       ApiRequestOptions['method']
     >;
@@ -66,7 +107,7 @@ export class BrowserApiClient {
 
     if (mutatesSession) {
       return this.csrfManager.runThroughTransitionBarrier(() =>
-        this.executeWithSingleCsrfRetry<T>(fullUrl, method, options, true),
+        this.executeWithSingleCsrfRetry<T>(fullUrl, method, options, true, unwrapDataEnvelope),
       );
     }
 
@@ -74,7 +115,7 @@ export class BrowserApiClient {
       await this.csrfManager.awaitIdleBarrier();
     }
 
-    return this.executeWithSingleCsrfRetry<T>(fullUrl, method, options, false);
+    return this.executeWithSingleCsrfRetry<T>(fullUrl, method, options, false, unwrapDataEnvelope);
   }
 
   public async ingestAnalyticsEvent(
@@ -101,11 +142,419 @@ export class BrowserApiClient {
     });
   }
 
+  public async getProductById(
+    productId: string,
+    signal?: AbortSignal,
+  ): Promise<ProductDto> {
+    return this.request<ProductDto>(`/products/${encodeURIComponent(productId)}`, {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  public async getUserEntitlements(signal?: AbortSignal): Promise<EntitlementDto[]> {
+    return this.request<EntitlementDto[]>('/me/entitlements', {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  public async getUserOrders(signal?: AbortSignal): Promise<OrderDto[]> {
+    return this.request<OrderDto[]>('/me/orders', {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  public async getOrderById(orderId: string, signal?: AbortSignal): Promise<OrderDto> {
+    return this.request<OrderDto>(`/orders/${encodeURIComponent(orderId)}`, {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  public async initiatePayment(
+    input: InitiatePaymentInput,
+    signal?: AbortSignal,
+  ): Promise<InitiatePaymentResponseDto> {
+    return this.request<InitiatePaymentResponseDto>('/payments', {
+      method: 'POST',
+      body: input,
+      signal,
+    });
+  }
+
+  public async getPaymentById(
+    paymentId: string,
+    signal?: AbortSignal,
+  ): Promise<PaymentDto> {
+    return this.request<PaymentDto>(`/payments/${encodeURIComponent(paymentId)}`, {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  public async changePassword(
+    input: ChangePasswordRequestDto,
+    signal?: AbortSignal,
+  ): Promise<ChangePasswordResponseDto> {
+    return this.request<ChangePasswordResponseDto>('/auth/change-password', {
+      method: 'POST',
+      body: input,
+      signal,
+    });
+  }
+
+  public async getNotificationPreferences(
+    signal?: AbortSignal,
+  ): Promise<NotificationPreferencesDto> {
+    return this.request<NotificationPreferencesDto>('/me/notification-preferences', {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  public async updateNotificationPreferences(
+    input: UpdateNotificationPreferencesRequestDto,
+    signal?: AbortSignal,
+  ): Promise<NotificationPreferencesDto> {
+    return this.request<NotificationPreferencesDto>('/me/notification-preferences', {
+      method: 'PATCH',
+      body: input,
+      signal,
+    });
+  }
+
+  public async getUpdateCategories(
+    signal?: AbortSignal,
+  ): Promise<EducationUpdateCategoryDto[]> {
+    return this.request<EducationUpdateCategoryDto[]>('/updates/categories', {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  public async listPublicUpdates(
+    params: PublicUpdatesQueryParams = {},
+    signal?: AbortSignal,
+  ): Promise<PaginatedUpdatesResponseDto> {
+    const qs = new URLSearchParams();
+    if (params.country && params.country.trim().length > 0) {
+      qs.set('country', params.country.trim());
+    }
+    if (params.category && params.category.trim().length > 0) {
+      qs.set('category', params.category.trim());
+    }
+    if (params.curriculum && params.curriculum.trim().length > 0) {
+      qs.set('curriculum', params.curriculum.trim());
+    }
+    if (params.includeRegional !== undefined) {
+      qs.set('includeRegional', params.includeRegional ? 'true' : 'false');
+    }
+    if (params.search && params.search.trim().length > 0) {
+      qs.set('search', params.search.trim());
+    }
+    if (params.page !== undefined) {
+      qs.set('page', String(params.page));
+    }
+    if (params.pageSize !== undefined) {
+      qs.set('pageSize', String(params.pageSize));
+    }
+    const queryString = qs.toString();
+    return this.requestEnvelope<PaginatedUpdatesResponseDto>(
+      `/updates${queryString ? `?${queryString}` : ''}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async getPublicUpdateBySlug(
+    slug: string,
+    signal?: AbortSignal,
+  ): Promise<PublicUpdateDetailDto> {
+    return this.request<PublicUpdateDetailDto>(
+      `/updates/${encodeURIComponent(slug.trim())}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async getRelatedUpdates(
+    slug: string,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<PublicUpdateSummaryDto[]> {
+    const qs = new URLSearchParams();
+    if (limit !== undefined) {
+      qs.set('limit', String(limit));
+    }
+    const queryString = qs.toString();
+    return this.request<PublicUpdateSummaryDto[]>(
+      `/updates/${encodeURIComponent(slug.trim())}/related${queryString ? `?${queryString}` : ''}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async getCalendarEventTypes(
+    signal?: AbortSignal,
+  ): Promise<CalendarEventTypeDto[]> {
+    return this.request<CalendarEventTypeDto[]>('/calendar/event-types', {
+      method: 'GET',
+      signal,
+    });
+  }
+
+  private buildCalendarFilterQueryString(params: CalendarFilterParams = {}): string {
+    const qs = new URLSearchParams();
+    if (params.country && params.country.trim().length > 0) {
+      qs.set('country', params.country.trim());
+    }
+    if (params.countryId && params.countryId.trim().length > 0) {
+      qs.set('countryId', params.countryId.trim());
+    }
+    if (params.academicYear && params.academicYear.trim().length > 0) {
+      qs.set('academicYear', params.academicYear.trim());
+    }
+    if (params.educationLevel && params.educationLevel.trim().length > 0) {
+      qs.set('educationLevel', params.educationLevel.trim());
+    }
+    if (params.educationLevelId && params.educationLevelId.trim().length > 0) {
+      qs.set('educationLevelId', params.educationLevelId.trim());
+    }
+    if (params.eventType && params.eventType.trim().length > 0) {
+      qs.set('eventType', params.eventType.trim());
+    }
+    if (params.eventTypeId && params.eventTypeId.trim().length > 0) {
+      qs.set('eventTypeId', params.eventTypeId.trim());
+    }
+    if (params.startDate && params.startDate.trim().length > 0) {
+      qs.set('startDate', params.startDate.trim());
+    }
+    if (params.endDate && params.endDate.trim().length > 0) {
+      qs.set('endDate', params.endDate.trim());
+    }
+    if (params.includeShared !== undefined) {
+      qs.set('includeShared', params.includeShared ? 'true' : 'false');
+    }
+    return qs.toString();
+  }
+
+  public async getOfficialCalendar(
+    params: OfficialCalendarQueryParams = {},
+    signal?: AbortSignal,
+  ): Promise<OfficialCalendarResponseDto> {
+    const queryString = this.buildCalendarFilterQueryString(params);
+    return this.request<OfficialCalendarResponseDto>(
+      `/calendar/official${queryString ? `?${queryString}` : ''}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async getOfficialCalendarEventById(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<OfficialCalendarEventDetailDto> {
+    return this.request<OfficialCalendarEventDetailDto>(
+      `/calendar/official/events/${encodeURIComponent(id.trim())}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async getCombinedCalendar(
+    params: CalendarFilterParams = {},
+    signal?: AbortSignal,
+  ): Promise<CalendarViewDto> {
+    const queryString = this.buildCalendarFilterQueryString(params);
+    return this.request<CalendarViewDto>(
+      `/calendar${queryString ? `?${queryString}` : ''}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async initAnonymousCalendarSession(
+    signal?: AbortSignal,
+  ): Promise<AnonymousCalendarSessionDto> {
+    return this.request<AnonymousCalendarSessionDto>('/calendar/session', {
+      method: 'POST',
+      body: {},
+      signal,
+    });
+  }
+
+  public async getAnonymousCalendarSession(
+    params: CalendarFilterParams = {},
+    signal?: AbortSignal,
+  ): Promise<CalendarViewDto> {
+    const queryString = this.buildCalendarFilterQueryString(params);
+    return this.request<CalendarViewDto>(
+      `/calendar/session${queryString ? `?${queryString}` : ''}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async clearAnonymousCalendarSession(
+    signal?: AbortSignal,
+  ): Promise<CalendarActionSuccessDto> {
+    return this.request<CalendarActionSuccessDto>('/calendar/session', {
+      method: 'DELETE',
+      signal,
+    });
+  }
+
+  public async createAnonymousCalendarEvent(
+    input: CreateCalendarEventInput,
+    signal?: AbortSignal,
+  ): Promise<CalendarEventItemDto> {
+    return this.request<CalendarEventItemDto>('/calendar/session/events', {
+      method: 'POST',
+      body: input,
+      signal,
+    });
+  }
+
+  public async updateAnonymousCalendarEvent(
+    eventId: string,
+    input: UpdateCalendarEventInput,
+    signal?: AbortSignal,
+  ): Promise<CalendarEventItemDto> {
+    return this.request<CalendarEventItemDto>(
+      `/calendar/session/events/${encodeURIComponent(eventId.trim())}`,
+      {
+        method: 'PATCH',
+        body: input,
+        signal,
+      },
+    );
+  }
+
+  public async deleteAnonymousCalendarEvent(
+    eventId: string,
+    signal?: AbortSignal,
+  ): Promise<CalendarActionSuccessDto> {
+    return this.request<CalendarActionSuccessDto>(
+      `/calendar/session/events/${encodeURIComponent(eventId.trim())}`,
+      {
+        method: 'DELETE',
+        signal,
+      },
+    );
+  }
+
+  public async transferAnonymousCalendarSession(
+    signal?: AbortSignal,
+  ): Promise<CalendarTransferResponseDto> {
+    return this.request<CalendarTransferResponseDto>('/calendar/session/transfer', {
+      method: 'POST',
+      body: {},
+      signal,
+    });
+  }
+
+  public async getPersonalCalendar(
+    params: CalendarFilterParams = {},
+    signal?: AbortSignal,
+  ): Promise<CalendarViewDto> {
+    const queryString = this.buildCalendarFilterQueryString(params);
+    return this.request<CalendarViewDto>(
+      `/me/calendar${queryString ? `?${queryString}` : ''}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async createPersonalCalendarEvent(
+    input: CreateCalendarEventInput,
+    signal?: AbortSignal,
+  ): Promise<CalendarEventItemDto> {
+    return this.request<CalendarEventItemDto>('/me/calendar/events', {
+      method: 'POST',
+      body: input,
+      signal,
+    });
+  }
+
+  public async updatePersonalCalendarEvent(
+    eventId: string,
+    input: UpdateCalendarEventInput,
+    signal?: AbortSignal,
+  ): Promise<CalendarEventItemDto> {
+    return this.request<CalendarEventItemDto>(
+      `/me/calendar/events/${encodeURIComponent(eventId.trim())}`,
+      {
+        method: 'PATCH',
+        body: input,
+        signal,
+      },
+    );
+  }
+
+  public async deletePersonalCalendarEvent(
+    eventId: string,
+    signal?: AbortSignal,
+  ): Promise<CalendarActionSuccessDto> {
+    return this.request<CalendarActionSuccessDto>(
+      `/me/calendar/events/${encodeURIComponent(eventId.trim())}`,
+      {
+        method: 'DELETE',
+        signal,
+      },
+    );
+  }
+
+  public async requestCalendarExport(
+    input: CalendarExportInput = {},
+    signal?: AbortSignal,
+  ): Promise<CalendarExportResponseDto> {
+    return this.request<CalendarExportResponseDto>('/calendar/export', {
+      method: 'POST',
+      body: {
+        format: 'PDF',
+        ...input,
+      },
+      signal,
+    });
+  }
+
+  public async getCalendarExport(
+    exportId: string,
+    signal?: AbortSignal,
+  ): Promise<CalendarExportResponseDto> {
+    return this.request<CalendarExportResponseDto>(
+      `/calendar/export/${encodeURIComponent(exportId.trim())}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
   private async executeWithSingleCsrfRetry<T>(
     fullUrl: string,
     method: NonNullable<ApiRequestOptions['method']>,
     options: ApiRequestOptions,
     mutatesSession: boolean,
+    unwrapDataEnvelope: boolean,
   ): Promise<T> {
     const isUnsafe = isUnsafeHttpMethod(method);
 
@@ -146,7 +595,12 @@ export class BrowserApiClient {
       const parsedJson = await this.safeParseJson(response);
 
       if (response.ok) {
-        if (parsedJson && typeof parsedJson === 'object' && 'data' in parsedJson) {
+        if (
+          unwrapDataEnvelope &&
+          parsedJson &&
+          typeof parsedJson === 'object' &&
+          'data' in parsedJson
+        ) {
           return (parsedJson as ApiSuccessEnvelope<T>).data;
         }
         return parsedJson as T;

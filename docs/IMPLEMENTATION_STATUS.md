@@ -122,13 +122,13 @@ until:
 ## Overall Status
 
 ```text
-FOUNDATION / DOCUMENTATION
+IN_PROGRESS (Backend APIs & Seeds Implemented; Frontend Phases 1–9 Partially/Substantially Implemented in /web)
 ```
 
 ## Current Phase
 
 ```text
-Specification and implementation preparation
+Frontend incremental delivery & verification closure (/web), post-Phase 2 Calendar implementation
 ```
 
 ## Production Deployment
@@ -140,31 +140,31 @@ NOT_STARTED
 ## Production Database
 
 ```text
-NOT_STARTED
+TESTING (Drizzle schemas & migrations 0000–0023 present; live PostgreSQL verification requires DATABASE_URL)
 ```
 
 ## Public Website
 
 ```text
-NOT_STARTED
+IN_PROGRESS (/web Next.js 16.4.5 App Router — 119 files in web/src, 21 page routes; unit/contract suites implemented, live E2E & contributor/admin UIs pending)
 ```
 
 ## Backend API
 
 ```text
-NOT_STARTED
+IMPLEMENTED (Fastify v1 routes across auth, catalogue, search, commerce, M-Pesa, calendar, updates, contributors, governance & admin; Wave 2 live DB verification pending)
 ```
 
 ## Authentication
 
 ```text
-NOT_STARTED
+IN_PROGRESS (Backend HttpOnly sessions, RBAC & CSRF verified; frontend /login, /register, /dashboard/profile & settings implemented; password reset & email verification BLOCKED on backend)
 ```
 
 ## Payments
 
 ```text
-NOT_STARTED
+IMPLEMENTED (Backend Daraja STK Push & entitlements + frontend /checkout & learner order/entitlement workspaces implemented; live staging E2E unverified)
 ```
 
 ---
@@ -192,7 +192,7 @@ The documentation set must be completed before substantial application implement
 | Project repository        | NOT_STARTED |       |
 | Root directory structure  | NOT_STARTED |       |
 | Backend project           | NOT_STARTED |       |
-| Frontend project          | NOT_STARTED |       |
+| Frontend project          | IN_PROGRESS | Next.js 16.4.5 + React 19.3.1 + Tailwind v4 in `/web` (`119` files in `web/src`); `lint` script and live E2E absent |
 | TypeScript configuration  | NOT_STARTED |       |
 | Environment configuration | NOT_STARTED |       |
 | Testing infrastructure    | NOT_STARTED |       |
@@ -379,22 +379,43 @@ DRAFT
 
 | Component                     | Status      | Notes |
 | ----------------------------- | ----------- | ----- |
-| Public homepage               | NOT_STARTED |       |
-| Header/navigation             | NOT_STARTED |       |
-| Resource catalogue            | NOT_STARTED |       |
-| Resource cards                | NOT_STARTED |       |
-| Resource detail page          | NOT_STARTED |       |
-| Preview interface             | NOT_STARTED |       |
-| Mobile layout                 | NOT_STARTED |       |
-| Responsive design             | NOT_STARTED |       |
-| Public search                 | NOT_STARTED |       |
-| Filtering                     | NOT_STARTED |       |
-| Sorting                       | NOT_STARTED |       |
-| Load More                     | NOT_STARTED |       |
-| Navigation-state preservation | NOT_STARTED |       |
-| Teacher Hub                   | NOT_STARTED |       |
-| Student Hub                   | NOT_STARTED |       |
-| School discovery              | NOT_STARTED |       |
+| Public homepage               | IMPLEMENTED | `/` and `/[country]` (`ke` only) SSR via `GET /api/v1/homepage?country=ke` + 6 dynamic slots (`kenya-homepage.tsx`) |
+| Header/navigation             | IMPLEMENTED | `SiteHeader`, `SiteFooter`, `UserNav`, `ThemeProvider`; caveat: `UserNav` links `My Term Calendar` to non-existent `/#calendar` |
+| Resource catalogue            | IMPLEMENTED | `/[country]/resources` SSR catalogue + `/resources` 308 permanent redirect |
+| Resource cards                | IMPLEMENTED | `DiscoveryResourceCard` & homepage slot cards with Option A zero-raster layout |
+| Resource detail page          | IN_PROGRESS | `/[country]/resources/[slug]` & `/resources/[slug]` UUID->slug 308 redirect, multi-file R2 downloads, bookmarking & M-Pesa CTA; missing feedback, `/seo/resources/:id`, JSON-LD & recommendations |
+| Preview interface             | NOT_STARTED | Dedicated inline file preview viewer not started; multi-file download links active |
+| Mobile layout                 | IMPLEMENTED | Responsive Tailwind layouts, mobile navigation drawer, `min-h-11` targets in core shells; Playwright/axe-core E2E not yet run |
+| Responsive design             | IMPLEMENTED | Verified via component contracts in `jsdom`; live browser viewport matrix unverified |
+| Public search                 | IMPLEMENTED | SSR `/search` + live `/search/autocomplete` in hero (`autocomplete-search.tsx`); `/search/related` UI unused |
+| Filtering                     | IMPLEMENTED | Cascading `DiscoveryFilters` (`curricula` -> `versions` -> `levels` -> `grades` -> `pathways` -> `subjects` -> `topics`) |
+| Sorting                       | IMPLEMENTED | URL-synced discovery sort parameters |
+| Load More                     | IMPLEMENTED | URL-driven `DiscoveryPagination` across catalogue & updates |
+| Navigation-state preservation | IMPLEMENTED | Query-parameter state preservation across `/resources` redirects, discovery filters & validated `?next=` auth redirects |
+| Teacher Hub                   | IN_PROGRESS | `/dashboard`, `/dashboard/library`, `/dashboard/profile`, `/dashboard/settings` implemented; missing personal calendar & notification inbox |
+| Student Hub                   | IMPLEMENTED | Learner workspace (`/dashboard`, `/dashboard/orders`, `/dashboard/orders/[orderId]`, `/dashboard/entitlements`, `/checkout`) |
+| School discovery              | IN_PROGRESS | Authenticated `SchoolCombobox` (`GET /api/v1/schools`) implemented in `/dashboard/profile`; public school directory pages deferred |
+
+---
+
+# 15.1. Frontend Phases (`/web` — 12-Phase Matrix)
+
+Baseline inventory in `/web/src`: **119 files** (`app/`: 25 across 21 `page.tsx` routes; `components/`: 53; `lib/`: 15; `providers/`: 3; `config/`: 2; `styles/`: 1; `__tests__/`: 20 containing `setup.ts` + 19 suites / 230 static `it`/`test` blocks). In accordance with Sections 4 and 50, no frontend phase is marked `VERIFIED` until ESLint, `typecheck`, `NODE_ENV=production` build, live Fastify+Neon integration, E2E browser tests, and Git checkpoints pass.
+
+| Phase | Domain / Scope | Status | Route / File Coverage & Honest Gaps |
+| --- | --- | --- | --- |
+| **Phase 1: Platform Foundation, Security & Design System** | `next.config.ts`, `public-env.ts`, `server-env.ts`, `tokens.css`, `AppShell`, `BrowserApiClient`, `CsrfManager`, `Idempotency`, `VisualPlaceholder` | TESTING | `FASTIFY_INTERNAL_URL` `/api/v1/:path*` rewrite, security headers, strict `next/image` locks, 9-route FIFO `CsrfManager` + `BroadcastChannel` sync, `Idempotency-Key` & non-retryable `409` handling, `foundation-contracts.test.ts` (13) & `proxy-integration.test.ts` (1). Gap: hidden empty `<table>` contract stub in `web/src/app/page.tsx:8-11`; no runtime build/typecheck re-run in audit. |
+| **Phase 2: Kenya Homepage & Brand Entry** | `/` and `/[country]` (`ke` only), 6 dynamic slots, hero, autocomplete search, 8 pillars | TESTING | `kenya-homepage.tsx`, `hero-section.tsx`, `autocomplete-search.tsx`, `pillar-grid.tsx`, `slot-section-renderer.tsx`, `homepage-contracts.test.tsx` (21). Live Fastify SSR & E2E unverified. |
+| **Phase 3: Resource Catalogue & Search Discovery** | `/resources`, `/[country]/resources`, cascading curriculum filters, search, pagination | TESTING | 308 `/resources` redirect, SSR `/search`, cascading `DiscoveryFilters`, active chips, pagination, `discovery-contracts.test.tsx` (9). `GET /search/related` not wired into UI. |
+| **Phase 4: Resource Detail, Downloads, Feedback & SEO** | `/[country]/resources/[slug]`, `/resources/[slug]`, R2 downloads, feedback, SEO crawl artifacts | IN_PROGRESS | UUID->slug 308 redirect, cross-country isolation, M-Pesa CTA (`resource-pricing-entry.test.tsx`: 5), multi-file R2 downloads (`POST /downloads/request`), bookmarking (`resource-detail-contracts.test.tsx`: 11). **Missing:** feedback form/summary (`POST /resources/:id/feedback`), `/seo/resources/:id` call, `Product`/`LearningResource` JSON-LD, `web/src/app/robots.ts`, `web/src/app/sitemap.ts`, and recommendations UI. |
+| **Phase 5: Authentication & Onboarding** | `/login`, `/register`, `AuthProvider`, 16-step redirect validator, calendar session transfer | IN_PROGRESS | Sign-in/up/out, `/auth/me` hydration, `/calendar/session/transfer`, `validateRedirectDestination()` (`auth-profile-contracts.test.tsx`: 12). **Blocked:** forgot-password, reset-password, and email-verification UIs lack endpoints in `src/routes/api/v1/auth.ts`. |
+| **Phase 6: Educator Profile, Geography & Saved Library** | `/dashboard/profile`, `/dashboard/library`, Kenya geography cascade, school search, bookmarks | IN_PROGRESS | `TeacherProfileForm` (CBC PP1–Grade 12 + Form 4 exception), `GeographySelector`, `SchoolCombobox`, `TeacherLibraryShell` (`library-contracts.test.tsx`: 13). **Gap:** `(dashboard)/dashboard/**` pages rely on client-side `useEffect` redirects rather than SSR session gating, and lack route-level page metadata. |
+| **Phase 7: Account Settings & Notifications** | `/dashboard/settings`, password rotation, notification preferences, in-app inbox | IN_PROGRESS | `ChangePasswordForm` (`POST /auth/change-password`) and `NotificationPreferencesForm` (`GET/PATCH /me/notification-preferences`, `account-settings-contracts.test.tsx`: 14). **Missing:** In-app notification inbox UI (`/me/notifications*`) referenced in settings copy (`notification-preferences-form.tsx:55`). |
+| **Phase 8: M-Pesa Checkout & Learner Commerce Workspace** | `/checkout`, `/dashboard`, `/dashboard/orders`, `/dashboard/orders/[orderId]`, `/dashboard/entitlements` | TESTING | E.164 (`2547XXXXXXXX`) phone parsing, resource/product/entitlement verification, idempotent order creation + conflict recovery, STK push & bounded polling (`COMPLETED` + `verifiedReceiptNumber` fail-closed gate), and learner workspaces across 6 suites (87 static test blocks). Unverified end-to-end against live Fastify/Daraja. |
+| **Phase 9: Education Updates & Official/Personal Calendars** | `/[country]/updates*`, `/updates/[slug]`, `/[country]/calendar*`, personal term calendar & PDF export | IN_PROGRESS | Official updates hub/detail (`NewsArticle` JSON-LD, `updates-contracts.test.tsx`: 8) and Official/Co-curricular Kenya Calendar (`/ke/calendar` & `/ke/calendar/[eventId]` with `CollectionPage`/`Event` JSON-LD, `calendar-contracts.test.tsx`: 6). **Missing:** Personal Term Calendar CRUD (`/me/calendar*`, `/calendar/session*`) and PDF export (`/calendar/export`); `UserNav` currently links to non-existent `/#calendar`. |
+| **Phase 10: Contributor Portal & Submission Workflow** | Contributor directory, profiles, applications, draft submissions & publication events | NOT_STARTED | Zero routes, components, or client methods in `/web` for `contributors.ts` or `publications.ts`. |
+| **Phase 11: Admin Moderation, Governance & Operations Console** | Admin overview, review queues, homepage slot editor/rollback, quality checks, audit, retention, analytics | NOT_STARTED | Zero `/admin*` routes or staff components in `/web` for `admin-dashboard.ts`, `admin-homepage.ts`, `quality-governance.ts`, `feedback.ts` triage, `audit.ts`, `retention.ts`, `recommendations.ts` rules, `analytics.ts` overview, or `commerce.ts` reconcile. |
+| **Phase 12: End-to-End Verification, Telemetry & Production Readiness** | Browser E2E, WCAG 2.2 AA audit, ESLint, analytics telemetry, `robots.txt`/`sitemap.xml` | IN_PROGRESS | Security headers & unit/proxy contracts present. **Missing:** ESLint `lint` script in `web/package.json`, Playwright/Cypress E2E, `axe-core` audit, `ingestAnalyticsEvent` UI call sites (`browser-client.ts:111-121` unused), `robots.ts`/`sitemap.ts`, dynamic `/countries` consumption, and `NODE_ENV=production` build/live verification gate. |
 
 ---
 
@@ -1050,12 +1071,67 @@ Every major implementation stage should have a Git checkpoint.
 | Security audit           | IN_PROGRESS | Prompt 33 Wave 1 & Wave 2 implemented (`TESTING` pending live PostgreSQL verification); Wave 3 not started |
 | Performance audit        | NOT_STARTED |        |
 | Final launch audit       | NOT_STARTED |        |
+| Frontend Phase 1 (Foundation & Security) | TESTING | Implemented in `/web`; no `.git` directory in workspace, live build/E2E gate pending |
+| Frontend Phase 2 (Kenya Homepage) | TESTING | Implemented (`/` & `/[country]`); live SSR/E2E verification pending |
+| Frontend Phase 3 (Catalogue & Search) | TESTING | Implemented (`/resources`, `/[country]/resources`); `/search/related` unused |
+| Frontend Phase 4 (Detail, Downloads, Feedback & SEO) | IN_PROGRESS | Detail/downloads/M-Pesa CTA done; feedback, `/seo/resources/:id`, JSON-LD, `robots.ts` & `sitemap.ts` pending |
+| Frontend Phase 5 (Auth & Onboarding) | IN_PROGRESS | Login/register/transfer implemented; password reset & email verification `BLOCKED` on backend |
+| Frontend Phase 6 (Profile, Geography & Library) | IN_PROGRESS | Client shells & cascading selectors done; SSR `/dashboard/*` auth gate pending |
+| Frontend Phase 7 (Settings & Notifications) | IN_PROGRESS | Password change & preference switches done; notification inbox UI pending |
+| Frontend Phase 8 (M-Pesa Checkout & Learner Workspace) | TESTING | Checkout + learner order/entitlement views implemented; live Daraja/Fastify E2E pending |
+| Frontend Phase 9 (Updates & Official/Personal Calendars) | IN_PROGRESS | Updates & `/ke/calendar/[eventId]` done; Personal Term Calendar UI, PDF export & `/#calendar` fix pending |
+| Frontend Phase 10 (Contributor Portal) | NOT_STARTED |        |
+| Frontend Phase 11 (Admin & Governance Console) | NOT_STARTED |        |
+| Frontend Phase 12 (E2E, Telemetry & Production Readiness) | IN_PROGRESS | Unit/proxy tests present; ESLint `lint`, Playwright/axe-core, telemetry call sites & CI gate pending |
 
 ---
 
 # 46. Current Implementation Log
 
 The coding agent must add entries here after each bounded implementation task.
+
+## 2026-11-27 — Frontend Implementation Status Synchronization (Phases 1–12, `/web`)
+
+Status:
+IN_PROGRESS (Read-only inventory & status audit reconciled into `docs/IMPLEMENTATION_STATUS.md`; runtime `typecheck`, `build`, `vitest`, and live E2E suites were not executed during this documentation update)
+
+Implemented:
+- Reconciled all 12 frontend engineering phases across `/web/src` (**119 files total**: 25 in `app/` covering 21 `page.tsx` routes, 53 in `components/`, 15 in `lib/`, 3 in `providers/`, 2 in `config/`, 1 in `styles/`, and 20 in `__tests__/` containing `setup.ts` + 19 test suites / 230 static `it`/`test` blocks).
+- Recorded accurate statuses in Sections 5, 7, 15, 15.1, 45, and 47 reflecting actual implementation across Phases 1–9 and unstarted status on Phases 10–11 without marking unverified runtime behavior as `VERIFIED`.
+
+Database:
+- None (documentation synchronization only).
+
+API:
+- Documented frontend wiring status against all `src/routes/api/v1/*` modules, identifying unused backend capabilities (`/me/notifications*`, `/me/calendar*`, `/calendar/export`, `/resources/:id/feedback`, `/catalogue/resources/:id/feedback-summary`, `/seo/resources/:id`, `/search/related`, `/recommendations/*`, `/countries`, `contributors.ts`, `publications.ts`, `admin-*.ts`, `quality-governance.ts`, `audit.ts`, `retention.ts`) and uncalled client method `ingestAnalyticsEvent`.
+
+Frontend:
+- Updated `docs/IMPLEMENTATION_STATUS.md` only; no `/web` source files modified.
+
+Tests:
+- Inspected `web/src/__tests__/` inventory (20 files, 230 static `it`/`test` blocks); **not executed** during this read-only audit/documentation pass.
+
+Typecheck:
+- NOT_RUN (deferred to an authorized implementation/verification stage to avoid mutating `.next`/`tsconfig.tsbuildinfo` caches).
+
+Build:
+- NOT_RUN (note: `web/package.json` requires `NODE_ENV=production` for `next build` when shell exports `NODE_ENV=development`).
+
+Security:
+- Recorded high/medium findings: broken `/#calendar` link (`web/src/components/auth/user-nav.tsx:248`), client-side-only `useEffect` auth gating across `(dashboard)/dashboard/**`, missing password-reset/verification endpoints in `src/routes/api/v1/auth.ts`, absent ESLint `lint` script in `web/package.json`, and zero live E2E browser/accessibility tests.
+
+Documentation:
+- `docs/IMPLEMENTATION_STATUS.md` updated with Section 15.1 (12-phase frontend matrix), refreshed Section 5/7/15/45/47 state, and this log entry.
+
+Git commit:
+- Workspace has no `.git` directory initialized; no Git checkpoint commit exists locally.
+
+Issues:
+- Password reset and email verification (`Phase 5`) remain `BLOCKED` by missing backend endpoints in `src/routes/api/v1/auth.ts`.
+- Personal Term Calendar UI (`Phase 9`), Notification Inbox UI (`Phase 7`), Resource Feedback/SEO crawl files (`Phase 4`), Telemetry call sites & Playwright/ESLint (`Phase 12`), Contributor Portal (`Phase 10`), and Admin Console (`Phase 11`) remain incomplete or unstarted.
+
+Next step:
+- Close educator-loop gaps (replace `/#calendar` with Personal Term Calendar + PDF export, add In-App Notification Inbox, add Resource Feedback & `robots.ts`/`sitemap.ts`, wire `ingestAnalyticsEvent`) and establish an ESLint + Playwright/`axe-core` + live Fastify/Neon verification gate before starting Phases 10–11.
 
 ## 2026-11-03 — Prompt 33 Security Hardening Wave 2 (Revision 3.0): WP5 RBAC Enforcement & WP2 Public Visibility Lockdown
 
@@ -1605,7 +1681,15 @@ Do not fabricate entries.
 
 # 47. Current Blockers
 
-No implementation blockers are currently recorded.
+## Blocker — Password Reset & Email Verification Auth Flows
+
+Date: 2026-11-27
+Area: Frontend Phase 5 (`Authentication & Onboarding`) & Backend `src/routes/api/v1/auth.ts`
+Description: Password recovery (`/forgot-password`, `/reset-password`) and email verification (`/verify-email`) cannot be implemented in `/web`.
+Why blocked: `src/routes/api/v1/auth.ts` currently exposes only `/auth/csrf`, `/auth/register`, `/auth/login`, `/auth/logout`, `GET/PATCH /auth/me`, and `/auth/change-password`, with no token-issuance or verification endpoints.
+Required decision/dependency: Implement backend password-reset and email-verification routes backed by `identity` token tables and notification outbox templates.
+Impact: Educators locked out of accounts cannot self-recover credentials via UI.
+Temporary workaround: Authenticated users can rotate passwords via `/dashboard/settings` (`POST /api/v1/auth/change-password`).
 
 When a blocker appears, document:
 

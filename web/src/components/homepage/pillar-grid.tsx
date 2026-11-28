@@ -1,6 +1,9 @@
+import Link from 'next/link';
 import React from 'react';
 import { SurfaceCard } from '@/components/ui/surface-card';
 import type { ResourcePillar, ResourceTypeResult } from '@/lib/api/types';
+
+export const MAX_HOMEPAGE_ITEMS_PER_PILLAR = 8;
 
 export interface PillarGridProps {
   resourceTypes: ResourceTypeResult[];
@@ -95,18 +98,21 @@ export function PillarGrid({ resourceTypes }: PillarGridProps) {
         {CANONICAL_PILLARS.map((item, index) => {
           const matchingTypes = typesByPillar.get(item.pillar) ?? [];
           const hasActiveTypes = matchingTypes.length > 0;
+          const visibleTypes = matchingTypes.slice(0, MAX_HOMEPAGE_ITEMS_PER_PILLAR);
+          const hasOverflowTypes = matchingTypes.length > MAX_HOMEPAGE_ITEMS_PER_PILLAR;
+          const pillarCode = item.pillar.toLowerCase();
 
           return (
             <SurfaceCard
               key={item.pillar}
               as="article"
               padding="md"
-              data-testid={`pillar-card-${item.pillar.toLowerCase()}`}
-              className="flex flex-col justify-between gap-4 select-none"
+              data-testid={`pillar-card-${pillarCode}`}
+              className="flex flex-col justify-between gap-4"
             >
               <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono-tabular text-xs font-semibold text-[var(--accent-secondary)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono-tabular text-xs font-semibold whitespace-nowrap shrink-0 text-[var(--accent-secondary)]">
                     Pillar 0{index + 1}
                   </span>
                   {hasActiveTypes ? (
@@ -114,7 +120,7 @@ export function PillarGrid({ resourceTypes }: PillarGridProps) {
                       {matchingTypes.length} Active {matchingTypes.length === 1 ? 'Type' : 'Types'}
                     </span>
                   ) : (
-                    <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 text-xs font-medium text-[var(--text-muted)]">
+                    <span className="max-w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2 py-0.5 text-xs font-medium leading-snug text-[var(--text-muted)]">
                       Curriculum materials in preparation
                     </span>
                   )}
@@ -128,18 +134,40 @@ export function PillarGrid({ resourceTypes }: PillarGridProps) {
                 </p>
               </div>
 
-              {hasActiveTypes ? (
-                <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[var(--border-hairline)]">
-                  {matchingTypes.map((t) => (
-                    <span
-                      key={t.id}
-                      className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+              <div className="space-y-3 pt-2 border-t border-[var(--border-hairline)]">
+                {hasActiveTypes ? (
+                  <div className="space-y-2">
+                    <div
+                      data-testid={`pillar-items-${pillarCode}`}
+                      className="flex flex-wrap gap-1.5"
                     >
-                      {t.name}
-                    </span>
-                  ))}
-                </div>
-              ) : null}
+                      {visibleTypes.map((t) => (
+                        <span
+                          key={t.id}
+                          className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                        >
+                          {t.name}
+                        </span>
+                      ))}
+                    </div>
+                    {hasOverflowTypes ? (
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Showing {visibleTypes.length} of {matchingTypes.length} resource types
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <Link
+                  href={`/ke/resources?pillar=${pillarCode}`}
+                  data-testid={`pillar-view-all-${pillarCode}`}
+                  aria-label={`View all resources in ${item.title}`}
+                  className="inline-flex min-h-11 items-center gap-1.5 text-xs font-semibold whitespace-nowrap text-[var(--status-ok-text)] transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                >
+                  <span>View all resources</span>
+                  <span aria-hidden="true">&rarr;</span>
+                </Link>
+              </div>
             </SurfaceCard>
           );
         })}

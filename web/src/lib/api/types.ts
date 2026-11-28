@@ -70,6 +70,146 @@ export interface AnalyticsEventResponseDto {
   [key: string]: unknown;
 }
 
+export type ResourcePricingStatus =
+  | 'FREE'
+  | 'PAID_AVAILABLE'
+  | 'PAID_UNAVAILABLE';
+
+export interface ResourceCommerceSummaryDto {
+  isPaid: boolean;
+  isPurchasable: boolean;
+  pricingStatus: ResourcePricingStatus;
+  currencyCode: 'KES' | null;
+  priceMinor: string | null;
+  productId: string | null;
+  offerId: string | null;
+}
+
+export type ProductType = 'RESOURCE' | 'BUNDLE';
+
+export type ProductStatus = 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+
+export type CommercialStatus = 'ACTIVE' | 'INACTIVE';
+
+export type OrderStatus =
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'FAILED';
+
+export type PaymentStatus =
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'RECONCILIATION_REQUIRED'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export type OrderRecoveryStatus =
+  | 'READY_TO_PAY'
+  | 'PAYMENT_PENDING_DISPATCH'
+  | 'PAYMENT_PROCESSING'
+  | 'RECONCILIATION_REQUIRED'
+  | 'COMPLETED'
+  | 'RETRY_ALLOWED';
+
+export type ReceiptVerificationSource =
+  | 'PROVIDER_VERIFIED_RECEIPT'
+  | 'ADMIN_RECONCILED_RECEIPT';
+
+export type EntitlementStatus = 'ACTIVE' | 'EXPIRED' | 'REVOKED';
+
+export interface OfferDto {
+  id: string;
+  productId: string;
+  currencyCode: 'KES';
+  priceMinor: string;
+  commercialStatus: CommercialStatus;
+  startsAt: string | null;
+  endsAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProductDto {
+  id: string;
+  name: string;
+  productType: ProductType;
+  resourceId: string | null;
+  bundleId: string | null;
+  status: ProductStatus;
+  createdAt: string;
+  updatedAt: string;
+  activeOffers?: OfferDto[];
+}
+
+export interface OrderItemDto {
+  id: string;
+  orderId: string;
+  productId: string;
+  productName?: string;
+  resourceId?: string | null;
+  resourceTitle?: string | null;
+  resourceSlug?: string | null;
+  offerId: string;
+  quantity: number;
+  unitPriceMinor: string;
+  totalMinor: string;
+  createdAt: string;
+}
+
+export interface PaymentDto {
+  id: string;
+  orderId: string;
+  providerCode: string;
+  providerReference: string | null;
+  providerTransactionId: string | null;
+  verifiedReceiptNumber: string | null;
+  receiptVerificationSource: ReceiptVerificationSource | null;
+  amountMinor: string;
+  currencyCode: 'KES';
+  status: PaymentStatus;
+  verificationAttempts?: number;
+  isReconciliationPending?: boolean;
+  isRetryableFailure?: boolean;
+  requestedAt: string;
+  completedAt: string | null;
+  failedAt: string | null;
+  failureReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrderDto {
+  id: string;
+  userId: string;
+  currencyCode: 'KES';
+  totalMinor: string;
+  status: OrderStatus;
+  idempotencyKey: string | null;
+  resourceId?: string | null;
+  latestPayment?: PaymentDto | null;
+  canRetryPayment?: boolean;
+  recoveryStatus?: OrderRecoveryStatus;
+  items?: OrderItemDto[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EntitlementDto {
+  id: string;
+  userId: string;
+  resourceId: string;
+  sourceOrderId: string | null;
+  status: EntitlementStatus;
+  startsAt: string;
+  endsAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface CheckoutItemInput {
   offerId: string;
   quantity?: number;
@@ -77,14 +217,20 @@ export interface CheckoutItemInput {
 
 export interface CheckoutOrderInput {
   items: CheckoutItemInput[];
+  idempotencyKey?: string;
 }
 
-export interface CheckoutOrderDto {
-  id: string;
-  status: string;
-  currencyCode?: string;
-  totalAmountMinor?: number;
-  [key: string]: unknown;
+export type CheckoutOrderDto = OrderDto;
+
+export interface InitiatePaymentInput {
+  orderId: string;
+  providerCode?: string;
+  phoneNumber?: string;
+}
+
+export interface InitiatePaymentResponseDto {
+  payment: PaymentDto;
+  order: OrderDto;
 }
 
 export interface PlatformReadinessSnapshot {
@@ -187,6 +333,12 @@ export interface HomepageUpdateCardDto {
   summary: string | null;
   publishedAt: string;
   isPinned: boolean;
+  country: {
+    id: string;
+    name: string;
+    isoCode: string;
+    urlPrefix: string;
+  } | null;
   category: {
     id: string;
     name: string;
@@ -335,3 +487,736 @@ export interface AutocompleteResponse {
   };
 }
 
+// ============================================================================
+// Phase 3: Public Resource Discovery, Search & CBC Navigation Contracts
+// ============================================================================
+
+export interface CataloguePrimaryFileDto {
+  id: string;
+  originalFilename: string;
+  fileExtension: string;
+  fileType: string;
+  mimeType: string;
+  fileSizeBytes: number;
+}
+
+export interface CatalogueResourceItemDto {
+  id: string;
+  title: string;
+  slug: string;
+  description: string | null;
+  qualityLabel: string;
+  quality?: {
+    label: string;
+    displayMark: string | null;
+    isVerified: boolean;
+    verifiedAt: string | null;
+  };
+  resourceType: {
+    id: string;
+    code: string;
+    name: string;
+    slug: string;
+    pillar: string;
+  };
+  country: {
+    id: string;
+    name: string;
+    isoCode: string;
+    urlPrefix: string;
+  };
+  curriculum: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+  curriculumVersion: {
+    id: string;
+    versionName: string;
+    versionCode: string | null;
+    slug: string;
+  } | null;
+  educationLevel: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+  grade: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+  pathway: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+  subject: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+  topic: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+  school: {
+    id: string;
+    name: string;
+    code: string | null;
+  } | null;
+  academicYear: number | null;
+  term: number | null;
+  publishedVersion: {
+    id: string;
+    versionNumber: number;
+    versionLabel: string;
+    title: string;
+    publishedAt: string;
+  } | null;
+  fileCount: number;
+  primaryFile: CataloguePrimaryFileDto | null;
+  commerce?: ResourceCommerceSummaryDto;
+  searchScore?: number;
+}
+
+export interface DiscoveryPaginationMeta {
+  page: number;
+  pageSize: number;
+  total: number;
+  hasMore: boolean;
+}
+
+export interface DiscoveryResponse {
+  data: CatalogueResourceItemDto[];
+  meta: DiscoveryPaginationMeta;
+}
+
+export interface DiscoveryQueryParams {
+  q?: string;
+  country?: string;
+  pillar?: string;
+  resourceType?: string;
+  curriculum?: string;
+  curriculumVersion?: string;
+  educationLevel?: string;
+  grade?: string;
+  pathway?: string;
+  subject?: string;
+  topic?: string;
+  school?: string;
+  academicYear?: number;
+  term?: number;
+  quality?: 'STANDARD' | 'VERIFIED' | 'PREMIUM';
+  sort?: 'newest' | 'oldest' | 'title';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface CurriculumTaxonomyItem {
+  id: string;
+  name: string;
+  code: string | null;
+  slug: string;
+  description?: string | null;
+  status?: string;
+  sequenceOrder?: number;
+  parentId?: string | null;
+}
+
+export interface ResourceFileItemDto {
+  id: string;
+  originalFilename: string;
+  fileExtension: string;
+  fileType: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  isPrimary: boolean;
+  sequenceOrder: number;
+}
+
+export interface CatalogueResourceDetailDto {
+  id: string;
+  title: string;
+  slug: string;
+  description: string | null;
+  qualityLabel: 'STANDARD' | 'VERIFIED' | 'PREMIUM';
+  quality: {
+    label: string;
+    displayMark: '✓' | '⭐' | null;
+    isVerified: boolean;
+    verifiedAt: string | null;
+  };
+  sourceName: string | null;
+  sourceReference: string | null;
+  resourceType: {
+    id: string;
+    code: string;
+    name: string;
+    slug: string;
+    pillar: string;
+  };
+  country: {
+    id: string;
+    name: string;
+    isoCode: string;
+    urlPrefix: string;
+  };
+  curriculum: { id: string; code: string; name: string } | null;
+  curriculumVersion: {
+    id: string;
+    versionName: string;
+    versionCode: string | null;
+    slug: string;
+  } | null;
+  educationLevel: { id: string; code: string; name: string } | null;
+  grade: { id: string; code: string; name: string } | null;
+  pathway: { id: string; code: string; name: string } | null;
+  subject: { id: string; code: string; name: string } | null;
+  topic: { id: string; code: string; name: string } | null;
+  school: { id: string; name: string; code: string | null } | null;
+  academicYear: number | null;
+  term: number | null;
+  publishedVersion: {
+    id: string;
+    versionNumber: number;
+    versionLabel: string;
+    title: string;
+    publishedAt: string;
+  };
+  fileCount: number;
+  primaryFile: {
+    id: string;
+    originalFilename: string;
+    fileExtension: string;
+    fileType: string;
+    mimeType: string;
+    fileSizeBytes: number;
+  } | null;
+  files: ResourceFileItemDto[];
+  commerce?: ResourceCommerceSummaryDto;
+}
+
+export interface ControlledDownloadMetadataDto {
+  id: string;
+  originalFilename: string;
+  fileType: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  checksumSha256: string;
+}
+
+export interface DownloadFileResponseDto {
+  downloadUrl: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+  file: ControlledDownloadMetadataDto;
+}
+
+export interface DownloadFileRequestDto {
+  fileId?: string;
+}
+
+// ============================================================================
+// Phase 5: Authentication, Teacher Profile & Calendar Transfer Contracts
+// ============================================================================
+
+export type TeacherSpecializationLevel =
+  | 'early_years'
+  | 'primary'
+  | 'junior_secondary'
+  | 'senior_secondary'
+  | 'tertiary'
+  | 'special_needs';
+
+export interface TeacherProfileData {
+  curriculum: 'CBC';
+  selfDeclaredGrades: string[];
+  selfDeclaredSubjects: string[];
+  tscNumber: string | null;
+  schoolId: string | null;
+  countyId: string | null;
+  subCountyId: string | null;
+  wardId: string | null;
+  bio: string | null;
+  title?: string | null;
+  specialization?: TeacherSpecializationLevel | null;
+}
+
+export interface SchoolSummaryDto {
+  id: string;
+  name: string;
+  code: string | null;
+  schoolType: string;
+  countyId: string | null;
+  subCountyId?: string | null;
+}
+
+export interface AuthenticatedUserProfile {
+  id: string;
+  email: string;
+  displayName: string | null;
+  phone: string | null;
+  status: string;
+  roles: string[];
+  permissions: string[];
+  savedResourceVersionIds?: string[];
+  school: SchoolSummaryDto | null;
+  profileData: TeacherProfileData;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserProfileResponseDto {
+  user: AuthenticatedUserProfile;
+}
+
+export interface UpdateProfileRequestDto {
+  displayName?: string;
+  phone?: string | null;
+  title?: string | null;
+  tscNumber?: string | null;
+  schoolId?: string | null;
+  countyId?: string | null;
+  subCountyId?: string | null;
+  wardId?: string | null;
+  curriculum?: 'CBC';
+  specialization?: TeacherSpecializationLevel | null;
+  bio?: string | null;
+  selfDeclaredGrades?: string[];
+  selfDeclaredSubjects?: string[];
+}
+
+export interface RegisterRequestDto {
+  email: string;
+  password: string;
+  displayName?: string;
+}
+
+export interface LoginRequestDto {
+  email: string;
+  password: string;
+}
+
+export interface CalendarTransferResponseDto {
+  transferredCalendarId: string;
+  eventCount: number;
+}
+
+export interface SchoolListItemDto {
+  id: string;
+  name: string;
+  code: string | null;
+  schoolType: string;
+  status: string;
+  country: {
+    id: string;
+    name: string;
+    isoCode: string;
+  };
+  administrativeArea: {
+    id: string;
+    name: string;
+    code: string | null;
+    slug: string;
+  } | null;
+}
+
+export interface AdministrativeAreaDto {
+  id: string;
+  countryId: string;
+  typeId: string;
+  parentTypeId: string | null;
+  parentId: string | null;
+  name: string;
+  code: string | null;
+  slug: string;
+  status: string;
+}
+
+// ============================================================================
+// Phase 6: Teacher Library & Saved Resource Bookmarking Contracts
+// ============================================================================
+
+export interface LibraryPaginationMeta {
+  page: number;
+  pageSize: number;
+  total: number;
+  hasMore: boolean;
+}
+
+export interface ListSavedResourcesResponseDto {
+  data: CatalogueResourceItemDto[];
+  pagination: LibraryPaginationMeta;
+}
+
+export interface SaveResourceVersionResponseDto {
+  saved: boolean;
+  resourceVersionId: string;
+  item: CatalogueResourceItemDto;
+}
+
+export interface RemoveResourceVersionResponseDto {
+  removed: boolean;
+  resourceVersionId: string;
+}
+
+export interface CheckSavedResourceResponseDto {
+  isSaved: boolean;
+  resourceVersionId: string;
+}
+
+// ============================================================================
+// Phase 7: Account Settings — Password Change & Notification Preferences
+// ============================================================================
+
+export interface ChangePasswordRequestDto {
+  currentPassword: string;
+  newPassword: string;
+}
+
+export interface ChangePasswordResponseDto {
+  success: boolean;
+  session: {
+    expiresAt: string;
+  };
+}
+
+export interface NotificationPreferencesDto {
+  id: string;
+  userId: string;
+  emailEnabled: boolean;
+  marketingEmailEnabled: boolean;
+  inAppEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpdateNotificationPreferencesRequestDto {
+  emailEnabled?: boolean;
+  marketingEmailEnabled?: boolean;
+  inAppEnabled?: boolean;
+}
+
+// ============================================================================
+// Phase 8: Public Education Updates Contracts
+// ============================================================================
+
+export type UpdatePublicationStatus = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
+
+export interface EducationUpdateCategoryDto {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  status: string;
+}
+
+export interface UpdateCountrySummaryDto {
+  id: string;
+  name: string;
+  isoCode: string;
+  urlPrefix: string;
+}
+
+export interface UpdateAttachedCurriculumDto {
+  id: string;
+  code: string | null;
+  name: string;
+  slug: string;
+  countryId: string;
+}
+
+export interface UpdateAttachedResourceDto {
+  id: string;
+  title: string;
+  slug: string;
+  qualityLabel: string;
+  displayOrder: number;
+}
+
+export interface UpdateSeoMetadataDto {
+  title: string;
+  description: string;
+  canonicalUrl: string;
+  openGraph: {
+    title: string;
+    description: string;
+    url: string;
+    type: 'article';
+    siteName: string;
+    locale: string;
+  };
+  twitter: {
+    card: 'summary';
+    title: string;
+    description: string;
+  };
+  robots: {
+    index: boolean;
+    follow: boolean;
+  };
+}
+
+export interface PublicUpdateSummaryDto {
+  id: string;
+  title: string;
+  slug: string;
+  summary: string | null;
+  publicationStatus: UpdatePublicationStatus;
+  publishedAt: string;
+  canonicalUrl: string;
+  country: UpdateCountrySummaryDto | null;
+  category: {
+    id: string;
+    name: string;
+    slug: string;
+  } | null;
+}
+
+export interface PublicUpdateDetailDto extends PublicUpdateSummaryDto {
+  body: string;
+  seo: UpdateSeoMetadataDto;
+  curricula: UpdateAttachedCurriculumDto[];
+  resources: UpdateAttachedResourceDto[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicUpdatesQueryParams {
+  country?: string;
+  category?: string;
+  curriculum?: string;
+  includeRegional?: boolean;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface PublicUpdatesPaginationMeta {
+  page: number;
+  pageSize: number;
+  total: number;
+  hasMore: boolean;
+}
+
+export interface PaginatedUpdatesResponseDto {
+  data: PublicUpdateSummaryDto[];
+  meta: PublicUpdatesPaginationMeta;
+}
+
+// ============================================================================
+// Phase 2 (Calendar): Public Official Academic Calendar Contracts
+// ============================================================================
+
+export type CalendarScope =
+  | 'OFFICIAL'
+  | 'SCHOOL'
+  | 'USER'
+  | 'ANONYMOUS_SESSION';
+
+export type EventSourceType =
+  | 'OFFICIAL'
+  | 'SCHOOL'
+  | 'USER'
+  | 'IMPORTED'
+  | 'SYSTEM';
+
+export type CalendarStatus = 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+
+export type CalendarEventStatus = 'ACTIVE' | 'CANCELLED';
+
+export interface CalendarEventTypeDto {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  status: string;
+  displayOrder: number;
+  createdAt: string;
+}
+
+export interface OfficialCalendarContainerDto {
+  id: string;
+  name: string;
+  description?: string | null;
+  calendarScope: CalendarScope;
+  academicYear: string | null;
+  countryId: string | null;
+  curriculumId: string | null;
+  curriculumName?: string | null;
+  curriculumSlug?: string | null;
+  educationLevelId: string | null;
+  educationLevelName?: string | null;
+  educationLevelSlug?: string | null;
+  schoolId: string | null;
+  userId: string | null;
+  sessionId: string | null;
+  status: CalendarStatus;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OfficialCalendarEventItemDto {
+  id: string;
+  calendarId: string;
+  calendarName?: string;
+  academicYear?: string | null;
+  educationLevelId?: string | null;
+  educationLevelName?: string | null;
+  educationLevelSlug?: string | null;
+  curriculumId?: string | null;
+  curriculumName?: string | null;
+  curriculumSlug?: string | null;
+  eventTypeId: string;
+  eventTypeName: string;
+  eventTypeSlug: string;
+  title: string;
+  description: string | null;
+  startDate: string;
+  endDate: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  allDay: boolean;
+  location: string | null;
+  sourceType: EventSourceType;
+  sourceId: string | null;
+  visibility: string;
+  status: CalendarEventStatus;
+  isReadOnly: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OfficialCalendarResponseDto {
+  calendar: OfficialCalendarContainerDto | null;
+  calendars: OfficialCalendarContainerDto[];
+  events: OfficialCalendarEventItemDto[];
+}
+
+export interface OfficialCalendarEventDetailDto extends OfficialCalendarEventItemDto {
+  calendar: {
+    id: string;
+    name: string;
+    calendarScope: 'OFFICIAL';
+    academicYear: string | null;
+    description: string | null;
+    curriculumId: string | null;
+    curriculumName: string | null;
+    curriculumSlug: string | null;
+    educationLevelId: string | null;
+    educationLevelName: string | null;
+    educationLevelSlug: string | null;
+  };
+  country: {
+    id: string;
+    name: string;
+    isoCode: string;
+    urlPrefix: string;
+  } | null;
+}
+
+export interface OfficialCalendarQueryParams {
+  country?: string;
+  countryId?: string;
+  academicYear?: string;
+  educationLevel?: string;
+  educationLevelId?: string;
+  eventType?: string;
+  eventTypeId?: string;
+  startDate?: string;
+  endDate?: string;
+  includeShared?: boolean;
+}
+
+// ============================================================================
+// Stage 1B: Personal Term Calendar, Anonymous Session & PDF Export Contracts
+// ============================================================================
+
+export type CalendarContainerDto = OfficialCalendarContainerDto;
+
+export type CalendarEventItemDto = OfficialCalendarEventItemDto;
+
+export type CalendarFilterParams = OfficialCalendarQueryParams;
+
+export interface CalendarViewDto {
+  calendar: CalendarContainerDto;
+  officialEvents: CalendarEventItemDto[];
+  personalEvents: CalendarEventItemDto[];
+  events: CalendarEventItemDto[];
+}
+
+export interface AnonymousCalendarSessionDto {
+  calendar: CalendarContainerDto;
+  sessionId: string;
+}
+
+export interface CalendarActionSuccessDto {
+  success: boolean;
+}
+
+export interface CreateCalendarEventInput {
+  calendarId?: string;
+  eventTypeId: string;
+  title: string;
+  description?: string | null;
+  startDate: string;
+  endDate?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  allDay?: boolean;
+  location?: string | null;
+}
+
+export interface UpdateCalendarEventInput {
+  eventTypeId?: string;
+  title?: string;
+  description?: string | null;
+  startDate?: string;
+  endDate?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  allDay?: boolean;
+  location?: string | null;
+  status?: CalendarEventStatus;
+}
+
+export interface CalendarExportInput {
+  format?: 'PDF';
+  title?: string;
+  startDate?: string;
+  endDate?: string;
+  academicYear?: string;
+  countryId?: string;
+  country?: string;
+  educationLevel?: string;
+  eventType?: string;
+  includeShared?: boolean;
+}
+
+export interface CalendarExportResponseDto {
+  exportId: string;
+  calendarId: string;
+  exportType: 'PDF';
+  status: 'COMPLETED' | 'FAILED';
+  downloadUrl: string;
+  expiresAt: string | null;
+  eventCount: number;
+}
+
+export type CalendarTransferFeedbackStatus =
+  | 'transferred'
+  | 'empty'
+  | 'expired'
+  | 'failed';
+
+export interface CalendarTransferFeedback {
+  status: CalendarTransferFeedbackStatus;
+  tone: 'ok' | 'info' | 'warn';
+  message: string;
+  eventCount?: number;
+  code?: string;
+  updatedAtIso: string;
+}

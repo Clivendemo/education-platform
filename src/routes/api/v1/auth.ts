@@ -1,5 +1,6 @@
 import type { FastifyPluginAsync, FastifyRequest, FastifyReply } from 'fastify';
 import { z } from 'zod';
+import { eq } from 'drizzle-orm';
 import {
   type AuthService,
   defaultAuthService,
@@ -7,8 +8,14 @@ import {
   AuthError,
   EmailAlreadyRegisteredError,
   InvalidCredentialsError,
+  InvalidCbcGradeError,
 } from '../../../services/auth.service.js';
-import type { User, UserSession } from '../../../db/schemas.js';
+import {
+  defaultRbacService,
+  type RbacService,
+} from '../../../services/rbac.service.js';
+import { db as defaultDb, type AppDatabase } from '../../../db/index.js';
+import { schools, type User, type UserSession } from '../../../db/schemas.js';
 import { issueCsrfBootstrap } from '../../middleware/csrf-guard.js';
 import {
   type BoundedConcurrencyRegistry,
@@ -26,28 +33,66 @@ declare module 'fastify' {
 
 export interface AuthRoutesOptions {
   authService?: AuthService;
+  rbacService?: RbacService;
+  db?: AppDatabase;
   concurrencyRegistry?: BoundedConcurrencyRegistry;
   nodeEnvOverride?: 'development' | 'test' | 'production';
   csrfSecretOverride?: string;
   csrfTokenTtlSecondsOverride?: number;
 }
 
-const RegisterBodySchema = z.object({
-  email: z
-    .string({ required_error: 'Email is required' })
-    .email('Invalid email address format')
-    .max(255, 'Email cannot exceed 255 characters'),
-  password: z
-    .string({ required_error: 'Password is required' })
-    .min(8, 'Password must be at least 8 characters')
-    .max(128, 'Password cannot exceed 128 characters'),
-  displayName: z
-    .string()
-    .trim()
-    .min(1, 'Display name cannot be empty')
-    .max(100, 'Display name cannot exceed 100 characters')
-    .optional(),
-});
+const UpdateProfileBodySchema = z
+  .object({
+    displayName: z
+      .string()
+      .trim()
+      .min(1, 'Display name cannot be empty')
+      .max(100, 'Display name cannot exceed 100 characters')
+      .optional(),
+    phone: z.string().trim().max(30).nullable().optional(),
+    title: z.string().trim().max(50).nullable().optional(),
+    tscNumber: z.string().trim().max(50).nullable().optional(),
+    schoolId: z.string().uuid('Invalid school UUID').nullable().optional(),
+    countyId: z.string().uuid('Invalid county UUID').nullable().optional(),
+    subCountyId: z.string().uuid('Invalid sub-county UUID').nullable().optional(),
+    wardId: z.string().uuid('Invalid ward UUID').nullable().optional(),
+    curriculum: z.literal('CBC').optional(),
+    specialization: z
+      .enum([
+        'early_years',
+        'primary',
+        'junior_secondary',
+        'senior_secondary',
+        'tertiary',
+        'special_needs',
+      ])
+      .nullable()
+      .optional(),
+    selfDeclaredGrades: z.array(z.string()).optional(),
+    subjects: z.array(z.string()).optional(),
+    selfDeclaredSubjects: z.array(z.string()).optional(),
+    bio: z.string().trim().max(1000).nullable().optional(),
+  })
+  .strict();
+
+const RegisterBodySchema = z
+  .object({
+    email: z
+      .string({ required_error: 'Email is required' })
+      .email('Invalid email address format')
+      .max(255, 'Email cannot exceed 255 characters'),
+    password: z
+      .string({ required_error: 'Password is required' })
+      .min(8, 'Password must be at least 8 characters')
+      .max(128, 'Password cannot exceed 128 characters'),
+    displayName: z
+      .string()
+      .trim()
+      .min(1, 'Display name cannot be empty')
+      .max(100, 'Display name cannot exceed 100 characters')
+      .optional(),
+  })
+  .strict();
 
 const LoginBodySchema = z.object({
   email: z
@@ -123,8 +168,85 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (
   opts,
 ) => {
   const service = opts.authService ?? defaultAuthService;
+  const rbac = opts.rbacService ?? defaultRbacService;
+  const dbInstance = opts.db ?? defaultDb;
   const concurrencyRegistry = opts.concurrencyRegistry ?? defaultConcurrencyRegistry;
   const requireAuth = createRequireAuth(service);
+
+  async function buildUserProfileResponse(targetUser: User) {
+    const [roles, permissions] = await Promise.all([
+      rbac.getUserRoles(targetUser.id).then((r) => r.map((role) => role.roleSlug)),
+      rbac.getUserPermissions(targetUser.id),
+    ]);
+
+    const rawProfileData = (targetUser.profileData as Record<string, any>) || {};
+    const profileData = {
+      curriculum: 'CBC' as const,
+      selfDeclaredGrades: Array.isArray(rawProfileData.selfDeclaredGrades)
+        ? rawProfileData.selfDeclaredGrades
+        : [],
+      selfDeclaredSubjects: Array.isArray(rawProfileData.selfDeclaredSubjects)
+        ? rawProfileData.selfDeclaredSubjects
+        : Array.isArray(rawProfileData.subjects)
+          ? rawProfileData.subjects
+          : [],
+      tscNumber: rawProfileData.tscNumber ?? null,
+      schoolId: rawProfileData.schoolId ?? null,
+      countyId: rawProfileData.countyId ?? null,
+      subCountyId: rawProfileData.subCountyId ?? null,
+      wardId: rawProfileData.wardId ?? null,
+      bio: rawProfileData.bio ?? null,
+      ...(rawProfileData.title !== undefined ? { title: rawProfileData.title } : {}),
+      ...(rawProfileData.specialization !== undefined
+        ? { specialization: rawProfileData.specialization }
+        : {}),
+    };
+
+    let schoolDto = null;
+    if (profileData.schoolId) {
+      const [schoolRecord] = await dbInstance
+        .select({
+          id: schools.id,
+          name: schools.name,
+          code: schools.code,
+          schoolType: schools.schoolType,
+          administrativeAreaId: schools.administrativeAreaId,
+        })
+        .from(schools)
+        .where(eq(schools.id, profileData.schoolId))
+        .limit(1);
+
+      if (schoolRecord) {
+        schoolDto = {
+          id: schoolRecord.id,
+          name: schoolRecord.name,
+          code: schoolRecord.code ?? null,
+          schoolType: schoolRecord.schoolType,
+          countyId: schoolRecord.administrativeAreaId ?? profileData.countyId ?? null,
+          subCountyId: profileData.subCountyId ?? null,
+        };
+      }
+    }
+
+    return {
+      user: {
+        id: targetUser.id,
+        email: targetUser.email,
+        displayName: targetUser.displayName,
+        phone: targetUser.phone ?? null,
+        status: targetUser.status,
+        roles,
+        permissions: Array.isArray(permissions) ? permissions : [],
+        savedResourceVersionIds: Array.isArray(targetUser.savedResourceVersionIds)
+          ? targetUser.savedResourceVersionIds
+          : [],
+        school: schoolDto,
+        profileData,
+        createdAt: targetUser.createdAt,
+        updatedAt: targetUser.updatedAt,
+      },
+    };
+  }
 
   /**
    * GET /api/v1/auth/csrf
@@ -203,6 +325,15 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (
     } catch (err: any) {
       if (err instanceof EmailAlreadyRegisteredError) {
         return reply.status(409).send({
+          error: {
+            code: err.code,
+            message: err.message,
+            requestId: request.id,
+          },
+        });
+      }
+      if (err instanceof AuthError) {
+        return reply.status(err.statusCode).send({
           error: {
             code: err.code,
             message: err.message,
@@ -318,25 +449,76 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (
 
   /**
    * GET /api/v1/auth/me
-   * Returns current authenticated user profile.
+   * Returns current authenticated user profile with roles, permissions, profileData, and school.
    * Requires active session and active/non-deleted user.
    */
   fastify.get('/auth/me', { preHandler: [requireAuth] }, async (request, reply) => {
     const user = request.user!;
-
-    return reply.status(200).send({
-      data: {
-        user: {
-          id: user.id,
-          email: user.email,
-          displayName: user.displayName,
-          status: user.status,
-          createdAt: user.createdAt,
-          updatedAt: user.updatedAt,
-        },
-      },
-    });
+    const data = await buildUserProfileResponse(user);
+    return reply.status(200).send({ data });
   });
+
+  /**
+   * PATCH /api/v1/auth/me
+   * Updates teacher profile metadata, name, phone, school, and curriculum specializations.
+   * Strictly rejects role/permission modifications.
+   */
+  fastify.patch(
+    '/auth/me',
+    { bodyLimit: AUTH_BODY_LIMIT_BYTES, preHandler: [requireAuth] },
+    async (request, reply) => {
+      const parseResult = UpdateProfileBodySchema.safeParse(request.body);
+      if (!parseResult.success) {
+        return reply.status(400).send({
+          error: {
+            code: 'INVALID_REQUEST_BODY',
+            message:
+              parseResult.error.issues[0]?.message ?? 'Invalid profile update body',
+            requestId: request.id,
+          },
+        });
+      }
+
+      if (!service.updateProfile) {
+        return reply.status(501).send({
+          error: {
+            code: 'NOT_IMPLEMENTED',
+            message: 'Profile update is not implemented on active auth service',
+            requestId: request.id,
+          },
+        });
+      }
+
+      try {
+        const updatedUser = await service.updateProfile(
+          request.user!.id,
+          parseResult.data,
+        );
+        const data = await buildUserProfileResponse(updatedUser);
+        return reply.status(200).send({ data });
+      } catch (err: any) {
+        if (err instanceof InvalidCbcGradeError) {
+          return reply.status(400).send({
+            error: {
+              code: err.code,
+              message: err.message,
+              requestId: request.id,
+            },
+          });
+        }
+        if (err instanceof AuthError) {
+          return reply.status(err.statusCode).send({
+            error: {
+              code: err.code,
+              message: err.message,
+              requestId: request.id,
+            },
+          });
+        }
+        throw err;
+      }
+    },
+  );
 
   /**
    * POST /api/v1/auth/change-password

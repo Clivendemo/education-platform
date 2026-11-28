@@ -1,4 +1,5 @@
-import { eq, and, sql, isNull, gt, lte, or, inArray, desc } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import { eq, and, sql, isNull, isNotNull, gt, lte, or, inArray, desc, asc } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { db as defaultDb } from '../../db/index.js';
 import * as schemas from '../../db/schemas.js';
@@ -10,6 +11,7 @@ import {
   payments,
   entitlements,
 } from '../../db/schema/commerce.js';
+import { resources } from '../../db/schema/resource.js';
 import type { PaymentProvider } from './payment-provider.interface.js';
 import { SimulationPaymentProvider } from './simulation-payment-provider.js';
 import {
@@ -26,14 +28,21 @@ import {
 } from '../contributor-finance.service.js';
 import { env } from '../../config/env.js';
 import {
+  isWholeKesPurchasablePriceMinor,
+  selectAuthoritativeOfferForResource,
+} from './resource-pricing.js';
+import { MpesaAmountPrecisionError } from './money.util.js';
+import {
   type ProductDto,
   type OfferDto,
   type OrderDto,
   type OrderItemDto,
+  type OrderRecoveryStatus,
   type PaymentDto,
   type AdminPaymentDto,
   type EntitlementDto,
   type CreateOrderInput,
+  type CreateOrderItemInput,
   type ReceiptVerificationSource,
   type ResolveReconciliationInput,
   ProductNotFoundError,
@@ -49,7 +58,91 @@ import {
   PaymentAmountMismatchError,
   DuplicatePaymentReferenceError,
   PaymentProviderNotFoundError,
+  MpesaPhoneValidationError,
+  SingleItemCheckoutError,
+  IdempotencyKeyConflictError,
+  OpenOrderExistsError,
+  AlreadyEntitledError,
 } from './commerce.interface.js';
+
+export type ProviderDispatchFailureKind =
+  | 'PRE_INVOCATION_FAILURE'
+  | 'EXPLICIT_PROVIDER_REJECTION'
+  | 'UNCERTAIN_DISPATCH';
+
+/**
+ * Derives two deterministic signed 32-bit advisory lock keys for `pg_advisory_xact_lock`
+ * using domain-separated SHA-256 hashes over normalized user and resource UUIDs.
+ */
+export function computeCheckoutAdvisoryLockKeys(
+  userId: string,
+  resourceId: string,
+): [number, number] {
+  const normUser = userId.trim().toLowerCase();
+  const normResource = resourceId.trim().toLowerCase();
+  const userHash = crypto
+    .createHash('sha256')
+    .update(`elimupin:commerce:checkout:user:${normUser}`)
+    .digest()
+    .readInt32BE(0);
+  const resourceHash = crypto
+    .createHash('sha256')
+    .update(`elimupin:commerce:checkout:resource:${normResource}`)
+    .digest()
+    .readInt32BE(0);
+  return [userHash, resourceHash];
+}
+
+export function canonicalCheckoutItemsMatch(
+  existingItems: ReadonlyArray<{ offerId: string; quantity: number }>,
+  inputItems: ReadonlyArray<CreateOrderItemInput>,
+): boolean {
+  if (existingItems.length !== inputItems.length) {
+    return false;
+  }
+  for (let i = 0; i < existingItems.length; i++) {
+    const existing = existingItems[i];
+    const incoming = inputItems[i];
+    const incomingQty = incoming.quantity ?? 1;
+    if (
+      existing.offerId.toLowerCase() !== incoming.offerId.trim().toLowerCase() ||
+      existing.quantity !== incomingQty
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Classifies STK initiation failures strictly from actual provider execution evidence.
+ * Never infers definite Safaricom rejection from broad HTTP status codes alone.
+ */
+export function classifyDispatchFailure(error: unknown): ProviderDispatchFailureKind {
+  if (
+    error instanceof MpesaPhoneValidationError ||
+    error instanceof MpesaAmountPrecisionError
+  ) {
+    return 'PRE_INVOCATION_FAILURE';
+  }
+
+  if (error && typeof error === 'object') {
+    const record = error as Record<string, unknown>;
+    if (record.dispatchFailureKind === 'PRE_INVOCATION_FAILURE') {
+      return 'PRE_INVOCATION_FAILURE';
+    }
+    if (
+      record.dispatchFailureKind === 'EXPLICIT_PROVIDER_REJECTION' ||
+      (record.safaricomRejectionConfirmed === true &&
+        typeof record.safaricomResponseCode === 'string' &&
+        record.safaricomResponseCode !== '0')
+    ) {
+      return 'EXPLICIT_PROVIDER_REJECTION';
+    }
+  }
+
+  return 'UNCERTAIN_DISPATCH';
+}
 
 export const INITIAL_MPESA_VERIFICATION_DELAY_MS = 45_000;
 export const MAX_MPESA_VERIFICATION_ATTEMPTS = 10;
@@ -342,156 +435,296 @@ export class CommerceService {
   }
 
   /**
-   * Creates an order belonging to an authenticated user.
-   * Enforces user-scoped idempotency `(user_id, idempotency_key)` (`W1-AC-02`).
+   * Creates an order belonging to an authenticated user following strict 10-step Stage 1 guarantees:
+   * 1. Validate request structure (single item, quantity === 1).
+   * 2. Lookup `(userId, idempotencyKey)` before lock.
+   * 3. Compare canonical checkout payload.
+   * 4. Return original order or throw `IDEMPOTENCY_KEY_CONFLICT` (`409`).
+   * 5. Acquire transaction-scoped advisory lock (`pg_advisory_xact_lock`) keyed by `(userId, resourceId)`.
+   * 6. Recheck idempotency `(userId, idempotencyKey)` inside the transaction.
+   * 7. Retire expired `ACTIVE` non-revoked entitlements and reject active entitlement (`ALREADY_ENTITLED`, `409`).
+   * 8. Reject existing open order (`OPEN_ORDER_EXISTS`, `409`).
+   * 9. Verify offer eligibility & deterministic `offers.created_at DESC, offers.id DESC` selection.
+   * 10. Create order + item snapshot and return enriched learner-safe OrderDto.
    */
   async createOrder(
     userId: string,
     input: CreateOrderInput,
   ): Promise<OrderDto> {
+    // Step 1: Validate request structure (single-resource, quantity === 1)
     if (!input.items || input.items.length === 0) {
       throw new OfferNotValidError('Order must contain at least one item');
     }
+    if (input.items.length !== 1) {
+      throw new SingleItemCheckoutError(
+        'Checkout supports exactly one resource item per order',
+      );
+    }
 
-    if (input.idempotencyKey) {
+    const singleItem = input.items[0];
+    const normalizedQty = singleItem.quantity ?? 1;
+    if (!Number.isInteger(normalizedQty) || normalizedQty !== 1) {
+      throw new SingleItemCheckoutError(
+        'Checkout supports quantity equal to 1 per resource order',
+      );
+    }
+
+    const normalizedIdempotencyKey =
+      typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim().length > 0
+        ? input.idempotencyKey.trim()
+        : undefined;
+
+    // Steps 2-4: Pre-lock idempotency lookup + canonical payload verification
+    if (normalizedIdempotencyKey) {
       const [existingOrder] = await this.db
         .select()
         .from(orders)
         .where(
           and(
             eq(orders.userId, userId),
-            eq(orders.idempotencyKey, input.idempotencyKey),
+            eq(orders.idempotencyKey, normalizedIdempotencyKey),
           ),
         )
         .limit(1);
 
       if (existingOrder) {
-        const items = await this.getOrderItems(existingOrder.id);
-        return {
-          ...this.mapOrder(existingOrder),
-          items,
-        };
+        const existingItems = await this.getOrderItems(existingOrder.id);
+        if (!canonicalCheckoutItemsMatch(existingItems, [{ offerId: singleItem.offerId, quantity: 1 }])) {
+          throw new IdempotencyKeyConflictError();
+        }
+        return this.buildEnrichedOrderDto(existingOrder);
       }
     }
 
-    const now = new Date();
-    let calculatedTotalMinor = 0n;
+    // Resolve target resourceId before transaction-scoped advisory lock
+    const [offerRow] = await this.db
+      .select()
+      .from(offers)
+      .where(eq(offers.id, singleItem.offerId))
+      .limit(1);
 
-    interface ResolvedItem {
-      product: typeof products.$inferSelect;
-      offer: typeof offers.$inferSelect;
-      quantity: number;
-      unitPriceMinor: bigint;
-      totalMinor: bigint;
+    if (!offerRow) {
+      throw new OfferNotFoundError(`Offer ${singleItem.offerId} not found`);
     }
 
-    const resolvedItems: ResolvedItem[] = [];
+    const [productRow] = await this.db
+      .select()
+      .from(products)
+      .where(eq(products.id, offerRow.productId))
+      .limit(1);
 
-    for (const itemInput of input.items) {
-      const quantity = itemInput.quantity && itemInput.quantity > 0 ? itemInput.quantity : 1;
-
-      const [offer] = await this.db
-        .select()
-        .from(offers)
-        .where(eq(offers.id, itemInput.offerId))
-        .limit(1);
-
-      if (!offer) {
-        throw new OfferNotFoundError(`Offer ${itemInput.offerId} not found`);
-      }
-
-      const isStatusActive = offer.commercialStatus === 'ACTIVE';
-      const isStarted = !offer.startsAt || offer.startsAt <= now;
-      const isNotEnded = !offer.endsAt || offer.endsAt > now;
-
-      if (!isStatusActive || !isStarted || !isNotEnded || offer.currencyCode !== 'KES') {
-        throw new OfferNotValidError(
-          `Offer ${offer.id} is expired, inactive, or invalid currency`,
-        );
-      }
-
-      const [product] = await this.db
-        .select()
-        .from(products)
-        .where(eq(products.id, offer.productId))
-        .limit(1);
-
-      if (!product || product.status !== 'ACTIVE') {
-        throw new ProductNotFoundError(`Product for offer ${offer.id} is unavailable`);
-      }
-
-      if (product.productType === 'BUNDLE') {
-        throw new ProductTypeNotSupportedError(
-          'Bundle checkout is not supported in Prompt 18 foundation',
-        );
-      }
-
-      const itemTotalMinor = offer.priceMinor * BigInt(quantity);
-      calculatedTotalMinor += itemTotalMinor;
-
-      resolvedItems.push({
-        product,
-        offer,
-        quantity,
-        unitPriceMinor: offer.priceMinor,
-        totalMinor: itemTotalMinor,
-      });
+    if (!productRow) {
+      throw new ProductNotFoundError(`Product for offer ${offerRow.id} is unavailable`);
     }
+
+    if (productRow.productType === 'BUNDLE' || !productRow.resourceId) {
+      throw new ProductTypeNotSupportedError(
+        'Bundle checkout is not supported in Prompt 18 foundation',
+      );
+    }
+
+    const targetResourceId = productRow.resourceId;
+    const [lockKeyUser, lockKeyResource] = computeCheckoutAdvisoryLockKeys(
+      userId,
+      targetResourceId,
+    );
 
     try {
-      const createdOrder = await this.db.transaction(async (tx) => {
+      const txResult = await this.db.transaction(async (tx) => {
+        // Step 5: Acquire transaction-scoped advisory lock for (userId, resourceId)
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(${lockKeyUser}::integer, ${lockKeyResource}::integer)`,
+        );
+
+        // Step 6: Recheck idempotency inside transaction after acquiring lock
+        if (normalizedIdempotencyKey) {
+          const [lockedExistingOrder] = await tx
+            .select()
+            .from(orders)
+            .where(
+              and(
+                eq(orders.userId, userId),
+                eq(orders.idempotencyKey, normalizedIdempotencyKey),
+              ),
+            )
+            .limit(1);
+
+          if (lockedExistingOrder) {
+            const lockedExistingItems = await this.getOrderItems(lockedExistingOrder.id, tx);
+            if (
+              !canonicalCheckoutItemsMatch(lockedExistingItems, [
+                { offerId: singleItem.offerId, quantity: 1 },
+              ])
+            ) {
+              throw new IdempotencyKeyConflictError();
+            }
+            return { order: lockedExistingOrder };
+          }
+        }
+
+        const now = new Date();
+
+        // Step 7: Retire expired ACTIVE non-revoked entitlements, then check active entitlement
+        await tx
+          .update(entitlements)
+          .set({
+            status: 'EXPIRED',
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(entitlements.userId, userId),
+              eq(entitlements.resourceId, targetResourceId),
+              eq(entitlements.status, 'ACTIVE'),
+              isNull(entitlements.revokedAt),
+              isNotNull(entitlements.endsAt),
+              lte(entitlements.endsAt, now),
+            ),
+          );
+
+        const [activeEntitlement] = await tx
+          .select({ id: entitlements.id })
+          .from(entitlements)
+          .where(
+            and(
+              eq(entitlements.userId, userId),
+              eq(entitlements.resourceId, targetResourceId),
+              eq(entitlements.status, 'ACTIVE'),
+              isNull(entitlements.revokedAt),
+              or(isNull(entitlements.endsAt), gt(entitlements.endsAt, now)),
+            ),
+          )
+          .limit(1);
+
+        if (activeEntitlement) {
+          throw new AlreadyEntitledError();
+        }
+
+        // Step 8: Check for existing open order for (userId, resourceId)
+        const [existingOpenOrder] = await tx
+          .select({ id: orders.id })
+          .from(orders)
+          .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
+          .innerJoin(products, eq(orderItems.productId, products.id))
+          .where(
+            and(
+              eq(orders.userId, userId),
+              eq(products.resourceId, targetResourceId),
+              inArray(orders.status, ['PENDING', 'PROCESSING']),
+            ),
+          )
+          .limit(1);
+
+        if (existingOpenOrder) {
+          throw new OpenOrderExistsError();
+        }
+
+        // Step 9: Check offer & product eligibility inside transaction with deterministic selection
+        const [txOffer] = await tx
+          .select()
+          .from(offers)
+          .where(eq(offers.id, singleItem.offerId))
+          .limit(1);
+
+        if (!txOffer) {
+          throw new OfferNotFoundError(`Offer ${singleItem.offerId} not found`);
+        }
+
+        const [txProduct] = await tx
+          .select()
+          .from(products)
+          .where(eq(products.id, txOffer.productId))
+          .limit(1);
+
+        if (!txProduct || txProduct.status !== 'ACTIVE') {
+          throw new ProductNotFoundError(
+            `Product for offer ${txOffer.id} is unavailable`,
+          );
+        }
+
+        if (txProduct.productType !== 'RESOURCE' || txProduct.resourceId !== targetResourceId) {
+          throw new ProductTypeNotSupportedError(
+            'Bundle checkout is not supported in Prompt 18 foundation',
+          );
+        }
+
+        const isStatusActive = txOffer.commercialStatus === 'ACTIVE';
+        const isStarted = !txOffer.startsAt || txOffer.startsAt <= now;
+        const isNotEnded = !txOffer.endsAt || txOffer.endsAt > now;
+
+        if (!isStatusActive || !isStarted || !isNotEnded || txOffer.currencyCode !== 'KES') {
+          throw new OfferNotValidError(
+            `Offer ${txOffer.id} is expired, inactive, or invalid currency`,
+          );
+        }
+
+        if (!isWholeKesPurchasablePriceMinor(txOffer.priceMinor)) {
+          throw new MpesaAmountPrecisionError();
+        }
+
+        const authoritativeOffer = await selectAuthoritativeOfferForResource(
+          tx,
+          targetResourceId,
+          now,
+        );
+        if (!authoritativeOffer || authoritativeOffer.offerId !== txOffer.id) {
+          throw new OfferNotValidError(
+            `Offer ${txOffer.id} is no longer the current active offer for this resource`,
+          );
+        }
+
+        // Step 10: Create order + order item snapshot
+        const unitPriceMinor = txOffer.priceMinor;
         const [inserted] = await tx
           .insert(orders)
           .values({
             userId,
             currencyCode: 'KES',
-            totalMinor: calculatedTotalMinor,
+            totalMinor: unitPriceMinor,
             status: 'PENDING',
-            idempotencyKey: input.idempotencyKey ?? null,
+            idempotencyKey: normalizedIdempotencyKey ?? null,
           })
           .returning();
 
-        for (const item of resolvedItems) {
-          await tx.insert(orderItems).values({
-            orderId: inserted.id,
-            productId: item.product.id,
-            offerId: item.offer.id,
-            quantity: item.quantity,
-            unitPriceMinor: item.unitPriceMinor,
-            totalMinor: item.totalMinor,
-          });
-        }
+        await tx.insert(orderItems).values({
+          orderId: inserted.id,
+          productId: txProduct.id,
+          offerId: txOffer.id,
+          quantity: 1,
+          unitPriceMinor,
+          totalMinor: unitPriceMinor,
+        });
 
-        return inserted;
+        return { order: inserted };
       });
 
-      const items = await this.getOrderItems(createdOrder.id);
-      return {
-        ...this.mapOrder(createdOrder),
-        items,
-      };
+      return this.buildEnrichedOrderDto(txResult.order);
     } catch (err: any) {
       const isUniqueViolation =
         err?.code === '23505' ||
         err?.cause?.code === '23505' ||
         err?.cause?.cause?.code === '23505';
-      if (isUniqueViolation && input.idempotencyKey) {
+      if (isUniqueViolation && normalizedIdempotencyKey) {
         const [existingOrder] = await this.db
           .select()
           .from(orders)
           .where(
             and(
               eq(orders.userId, userId),
-              eq(orders.idempotencyKey, input.idempotencyKey),
+              eq(orders.idempotencyKey, normalizedIdempotencyKey),
             ),
           )
           .limit(1);
         if (existingOrder) {
-          const items = await this.getOrderItems(existingOrder.id);
-          return {
-            ...this.mapOrder(existingOrder),
-            items,
-          };
+          const existingItems = await this.getOrderItems(existingOrder.id);
+          if (
+            !canonicalCheckoutItemsMatch(existingItems, [
+              { offerId: singleItem.offerId, quantity: 1 },
+            ])
+          ) {
+            throw new IdempotencyKeyConflictError();
+          }
+          return this.buildEnrichedOrderDto(existingOrder);
         }
       }
       throw err;
@@ -510,11 +743,7 @@ export class CommerceService {
 
     const result: OrderDto[] = [];
     for (const ord of userOrders) {
-      const items = await this.getOrderItems(ord.id);
-      result.push({
-        ...this.mapOrder(ord),
-        items,
-      });
+      result.push(await this.buildEnrichedOrderDto(ord));
     }
 
     return result;
@@ -538,20 +767,17 @@ export class CommerceService {
       throw new UnauthorizedCommerceAccessError('Cannot access another user order');
     }
 
-    const items = await this.getOrderItems(ord.id);
-    return {
-      ...this.mapOrder(ord),
-      items,
-    };
+    return this.buildEnrichedOrderDto(ord);
   }
 
   /**
-   * Initiates payment for an order via the configured PaymentProvider.
-   * - Network dispatch to provider runs OUTSIDE DB locks.
-   * - Persistence locks `commerce.orders` (`FOR UPDATE`) BEFORE `commerce.payments` (`W1-AC-07`).
-   * - Schedules `next_verification_at = now + 45s` for M-Pesa (`W1-AC-06`).
-   * - Permits retry attempts if prior attempts are terminal (`FAILED` / `CANCELLED`), while blocking
-   *   duplicate active in-flight attempts (`PENDING` / `PROCESSING` / `RECONCILIATION_REQUIRED`).
+   * Two-phase payment initiation with fail-closed PENDING reservation:
+   * - Phase A (short DB tx, `orders` -> `payments` `FOR UPDATE`): reserves a `PENDING` payment slot (`providerReference = null`).
+   * - Phase B (OUTSIDE DB locks): dispatches request to provider using preserved `lockedOrder.totalMinor`.
+   * - Phase C (short DB tx, `orders` -> `payments` `FOR UPDATE`):
+   *   - Accepted dispatch -> updates reserved slot `PENDING -> PROCESSING` (or `PENDING` for SIMULATION with `providerReference`).
+   *   - Proven pre-invocation failure / trustworthy explicit rejection -> updates reserved slot to `FAILED`.
+   *   - Uncertain dispatch (gateway error, timeout, malformed response, untyped provider error) -> leaves reservation `PENDING` fail-closed.
    */
   async initiatePayment(
     userId: string,
@@ -561,71 +787,29 @@ export class CommerceService {
   ): Promise<{ payment: PaymentDto; order: OrderDto }> {
     const normalizedProviderCode = (providerCode ?? this.defaultProviderCode).toUpperCase();
     const provider = this.getPaymentProvider(normalizedProviderCode);
+    const nowPhaseA = new Date();
 
-    const [ord] = await this.db
-      .select()
-      .from(orders)
-      .where(eq(orders.id, orderId))
-      .limit(1);
-
-    if (!ord) {
-      throw new OrderNotFoundError();
-    }
-
-    if (ord.userId !== userId) {
-      throw new UnauthorizedCommerceAccessError();
-    }
-
-    if (ord.status === 'COMPLETED') {
-      throw new InvalidStateTransitionError('Order is already completed');
-    }
-
-    // Check for any active in-flight payment on this order before invoking upstream gateway
-    const [existingInFlight] = await this.db
-      .select({ id: payments.id })
-      .from(payments)
-      .where(
-        and(
-          eq(payments.orderId, ord.id),
-          inArray(payments.status, ['PENDING', 'PROCESSING', 'RECONCILIATION_REQUIRED']),
-        ),
-      )
-      .limit(1);
-
-    if (existingInFlight) {
-      throw new OrderPaymentInProgressError();
-    }
-
-    // Dispatch to payment provider OUTSIDE DB transaction (no locks held during HTTP I/O)
-    const initResult = await provider.createPayment({
-      orderId: ord.id,
-      amountMinor: ord.totalMinor,
-      currencyCode: 'KES',
-      userId,
-      metadata,
-    });
-
-    const mpesaMeta = initResult as Partial<MpesaInitiationResult>;
-    const isMpesa = (initResult.providerCode || normalizedProviderCode) === 'MPESA';
-    const now = new Date();
-
-    const { paymentRecord, updatedOrderRow } = await this.db.transaction(async (tx) => {
-      // Lock order FIRST (`W1-AC-07`)
+    // Phase A: Transactional PENDING reservation (`orders` FOR UPDATE -> `payments` FOR UPDATE)
+    const { reservedPayment, orderTotalMinor } = await this.db.transaction(async (tx) => {
       const [lockedOrder] = await tx
         .select()
         .from(orders)
-        .where(eq(orders.id, ord.id))
+        .where(eq(orders.id, orderId))
         .for('update')
         .limit(1);
 
       if (!lockedOrder) {
         throw new OrderNotFoundError();
       }
+
+      if (lockedOrder.userId !== userId) {
+        throw new UnauthorizedCommerceAccessError();
+      }
+
       if (lockedOrder.status === 'COMPLETED') {
         throw new InvalidStateTransitionError('Order is already completed');
       }
 
-      // Lock existing payments for this order SECOND (`W1-AC-07`)
       const activeSiblings = await tx
         .select({ id: payments.id })
         .from(payments)
@@ -641,46 +825,210 @@ export class CommerceService {
         throw new OrderPaymentInProgressError();
       }
 
-      const [updatedOrd] = await tx
+      await tx
         .update(orders)
         .set({
           status: 'PROCESSING',
-          updatedAt: now,
+          updatedAt: nowPhaseA,
         })
-        .where(eq(orders.id, lockedOrder.id))
-        .returning();
+        .where(eq(orders.id, lockedOrder.id));
 
-      const [insertedPayment] = await tx
+      const [insertedReservation] = await tx
         .insert(payments)
         .values({
           orderId: lockedOrder.id,
-          providerCode: initResult.providerCode || normalizedProviderCode,
-          providerReference: initResult.providerReference,
-          providerMerchantRequestId: mpesaMeta.providerMerchantRequestId ?? null,
-          providerTransactionId: initResult.providerTransactionId ?? null,
-          initiatedPhoneHash: mpesaMeta.initiatedPhoneHash ?? null,
+          providerCode: normalizedProviderCode,
+          providerReference: null,
           amountMinor: lockedOrder.totalMinor,
           currencyCode: 'KES',
-          status: isMpesa ? 'PROCESSING' : 'PENDING',
-          requestedAt: now,
-          nextVerificationAt: isMpesa
-            ? new Date(now.getTime() + INITIAL_MPESA_VERIFICATION_DELAY_MS)
-            : null,
-          providerPayload: initResult.payload ?? null,
+          status: 'PENDING',
+          requestedAt: nowPhaseA,
+          providerPayload: {
+            reservationPhase: 'RESERVED_BEFORE_DISPATCH',
+            reservedAt: nowPhaseA.toISOString(),
+          },
         })
         .returning();
 
-      return { paymentRecord: insertedPayment, updatedOrderRow: updatedOrd };
+      return {
+        reservedPayment: insertedReservation,
+        orderTotalMinor: lockedOrder.totalMinor,
+      };
     });
 
-    const items = await this.getOrderItems(updatedOrderRow.id);
-    return {
-      payment: this.mapPayment(paymentRecord),
-      order: {
-        ...this.mapOrder(updatedOrderRow),
-        items,
-      },
-    };
+    // Phase B: External provider dispatch OUTSIDE DB locks using historical order snapshot total
+    let initResult;
+    try {
+      initResult = await provider.createPayment({
+        orderId,
+        amountMinor: orderTotalMinor,
+        currencyCode: 'KES',
+        userId,
+        metadata,
+      });
+    } catch (dispatchError: unknown) {
+      const failureKind = classifyDispatchFailure(dispatchError);
+
+      if (
+        failureKind === 'PRE_INVOCATION_FAILURE' ||
+        failureKind === 'EXPLICIT_PROVIDER_REJECTION'
+      ) {
+        const nowFail = new Date();
+        const errMessage =
+          dispatchError instanceof Error
+            ? dispatchError.message.slice(0, 500)
+            : 'Payment initiation failed before dispatch completion';
+        const reasonPrefix =
+          failureKind === 'PRE_INVOCATION_FAILURE'
+            ? '[FAILED_PRE_DISPATCH]'
+            : '[PROVIDER_REJECTED]';
+
+        await this.db.transaction(async (tx) => {
+          const [lockedOrder] = await tx
+            .select()
+            .from(orders)
+            .where(eq(orders.id, orderId))
+            .for('update')
+            .limit(1);
+
+          const [lockedPayment] = await tx
+            .select()
+            .from(payments)
+            .where(eq(payments.id, reservedPayment.id))
+            .for('update')
+            .limit(1);
+
+          if (lockedPayment && lockedPayment.status === 'PENDING') {
+            const existingPayload =
+              lockedPayment.providerPayload &&
+              typeof lockedPayment.providerPayload === 'object'
+                ? (lockedPayment.providerPayload as Record<string, unknown>)
+                : {};
+
+            await tx
+              .update(payments)
+              .set({
+                status: 'FAILED',
+                failedAt: nowFail,
+                failureReason: `${reasonPrefix} ${errMessage}`,
+                providerPayload: {
+                  ...existingPayload,
+                  dispatchFailureKind: failureKind,
+                  failedAt: nowFail.toISOString(),
+                },
+                updatedAt: nowFail,
+              })
+              .where(eq(payments.id, lockedPayment.id));
+          }
+
+          if (lockedOrder && lockedOrder.status !== 'COMPLETED') {
+            const remainingActive = await tx
+              .select({ id: payments.id })
+              .from(payments)
+              .where(
+                and(
+                  eq(payments.orderId, lockedOrder.id),
+                  inArray(payments.status, [
+                    'PENDING',
+                    'PROCESSING',
+                    'RECONCILIATION_REQUIRED',
+                  ]),
+                ),
+              );
+
+            if (remainingActive.length === 0) {
+              await tx
+                .update(orders)
+                .set({
+                  status: 'FAILED',
+                  updatedAt: nowFail,
+                })
+                .where(eq(orders.id, lockedOrder.id));
+            }
+          }
+        });
+      }
+      // On UNCERTAIN_DISPATCH: intentionally leave reserved PENDING payment untouched & fail-closed
+      throw dispatchError;
+    }
+
+    // Phase C: Persist accepted provider dispatch result inside short DB transaction
+    const mpesaMeta = initResult as Partial<MpesaInitiationResult>;
+    const effectiveProviderCode = initResult.providerCode || normalizedProviderCode;
+    const isMpesa = effectiveProviderCode === 'MPESA';
+    const nowPhaseC = new Date();
+
+    try {
+      const { paymentRecord, updatedOrderRow } = await this.db.transaction(async (tx) => {
+        const [lockedOrder] = await tx
+          .select()
+          .from(orders)
+          .where(eq(orders.id, orderId))
+          .for('update')
+          .limit(1);
+
+        if (!lockedOrder) {
+          throw new OrderNotFoundError();
+        }
+
+        const [lockedPayment] = await tx
+          .select()
+          .from(payments)
+          .where(eq(payments.id, reservedPayment.id))
+          .for('update')
+          .limit(1);
+
+        if (!lockedPayment) {
+          throw new PaymentNotFoundError();
+        }
+
+        const [updatedOrd] = await tx
+          .update(orders)
+          .set({
+            status: lockedOrder.status === 'COMPLETED' ? 'COMPLETED' : 'PROCESSING',
+            updatedAt: nowPhaseC,
+          })
+          .where(eq(orders.id, lockedOrder.id))
+          .returning();
+
+        const [updatedPayment] = await tx
+          .update(payments)
+          .set({
+            providerCode: effectiveProviderCode,
+            providerReference: initResult.providerReference,
+            providerMerchantRequestId: mpesaMeta.providerMerchantRequestId ?? null,
+            providerTransactionId: initResult.providerTransactionId ?? null,
+            initiatedPhoneHash: mpesaMeta.initiatedPhoneHash ?? null,
+            status: isMpesa ? 'PROCESSING' : 'PENDING',
+            nextVerificationAt: isMpesa
+              ? new Date(nowPhaseC.getTime() + INITIAL_MPESA_VERIFICATION_DELAY_MS)
+              : null,
+            providerPayload: initResult.payload ?? null,
+            updatedAt: nowPhaseC,
+          })
+          .where(eq(payments.id, lockedPayment.id))
+          .returning();
+
+        return { paymentRecord: updatedPayment, updatedOrderRow: updatedOrd };
+      });
+
+      const enrichedOrder = await this.buildEnrichedOrderDto(updatedOrderRow);
+      return {
+        payment: this.mapPayment(paymentRecord),
+        order: enrichedOrder,
+      };
+    } catch (err: any) {
+      const isUniqueViolation =
+        err?.code === '23505' ||
+        err?.cause?.code === '23505' ||
+        err?.cause?.cause?.code === '23505';
+      if (isUniqueViolation) {
+        throw new DuplicatePaymentReferenceError(
+          'Duplicate payment provider reference already recorded',
+        );
+      }
+      throw err;
+    }
   }
 
   /**
@@ -775,13 +1123,10 @@ export class CommerceService {
       });
     });
 
-    const items = await this.getOrderItems(settled.order.id);
+    const enrichedOrder = await this.buildEnrichedOrderDto(settled.order);
     return {
       payment: this.mapPayment(settled.payment),
-      order: {
-        ...this.mapOrder(settled.order),
-        items,
-      },
+      order: enrichedOrder,
       entitlementsGranted: settled.entitlementsGranted,
     };
   }
@@ -1054,6 +1399,12 @@ export class CommerceService {
         throw new InvalidStateTransitionError('Only MPESA payments can be requeued for Daraja verification');
       }
 
+      if (!lockedPayment.providerReference) {
+        throw new InvalidStateTransitionError(
+          'Cannot requeue a payment reservation without a providerReference',
+        );
+      }
+
       if (lockedPayment.status === 'COMPLETED') {
         throw new InvalidStateTransitionError('Cannot requeue an already COMPLETED payment');
       }
@@ -1222,13 +1573,10 @@ export class CommerceService {
         };
       });
 
-      const items = await this.getOrderItems(resolved.order.id);
+      const enrichedOrder = await this.buildEnrichedOrderDto(resolved.order);
       return {
         payment: this.mapAdminPayment(resolved.payment),
-        order: {
-          ...this.mapOrder(resolved.order),
-          items,
-        },
+        order: enrichedOrder,
         entitlementsGranted: resolved.entitlementsGranted,
       };
     } catch (err: any) {
@@ -1606,6 +1954,24 @@ export class CommerceService {
 
     for (const { product } of items) {
       if (product.productType === 'RESOURCE' && product.resourceId) {
+        // Retire any remaining expired ACTIVE non-revoked entitlements before replacement grant
+        await tx
+          .update(entitlements)
+          .set({
+            status: 'EXPIRED',
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(entitlements.userId, lockedOrder.userId),
+              eq(entitlements.resourceId, product.resourceId),
+              eq(entitlements.status, 'ACTIVE'),
+              isNull(entitlements.revokedAt),
+              isNotNull(entitlements.endsAt),
+              lte(entitlements.endsAt, now),
+            ),
+          );
+
         const insertedEntitlement = await tx
           .insert(entitlements)
           .values({
@@ -1636,27 +2002,87 @@ export class CommerceService {
   /**
    * Internal mapper helpers
    */
-  private async getOrderItems(orderId: string): Promise<OrderItemDto[]> {
-    const rows = await this.db
+  private async getOrderItems(
+    orderId: string,
+    queryDb: Pick<NodePgDatabase<typeof schemas>, 'select'> = this.db,
+  ): Promise<OrderItemDto[]> {
+    const rows = await queryDb
       .select({
         item: orderItems,
         product: products,
+        resourceTitle: resources.title,
+        resourceSlug: resources.slug,
       })
       .from(orderItems)
       .innerJoin(products, eq(orderItems.productId, products.id))
-      .where(eq(orderItems.orderId, orderId));
+      .leftJoin(resources, eq(products.resourceId, resources.id))
+      .where(eq(orderItems.orderId, orderId))
+      .orderBy(asc(orderItems.createdAt), asc(orderItems.id));
 
-    return rows.map(({ item, product }) => ({
+    return rows.map(({ item, product, resourceTitle, resourceSlug }) => ({
       id: item.id,
       orderId: item.orderId,
       productId: item.productId,
       productName: product.name,
+      resourceId: product.resourceId ?? null,
+      resourceTitle: resourceTitle ?? null,
+      resourceSlug: resourceSlug ?? null,
       offerId: item.offerId,
       quantity: item.quantity,
       unitPriceMinor: item.unitPriceMinor.toString(),
       totalMinor: item.totalMinor.toString(),
       createdAt: item.createdAt,
     }));
+  }
+
+  private async buildEnrichedOrderDto(
+    ord: typeof orders.$inferSelect,
+    queryDb: Pick<NodePgDatabase<typeof schemas>, 'select'> = this.db,
+  ): Promise<OrderDto> {
+    const items = await this.getOrderItems(ord.id, queryDb);
+    const orderPayments = await queryDb
+      .select()
+      .from(payments)
+      .where(eq(payments.orderId, ord.id))
+      .orderBy(desc(payments.requestedAt), desc(payments.createdAt), desc(payments.id));
+
+    const latestPaymentRow = orderPayments[0] ?? null;
+    const latestPayment = latestPaymentRow ? this.mapPayment(latestPaymentRow) : null;
+    const hasActivePayment = orderPayments.some((p) =>
+      p.status === 'PENDING' ||
+      p.status === 'PROCESSING' ||
+      p.status === 'RECONCILIATION_REQUIRED',
+    );
+    const resourceId = items.find((i) => i.resourceId)?.resourceId ?? null;
+    const canRetryPayment = ord.status !== 'COMPLETED' && !hasActivePayment;
+
+    let recoveryStatus: OrderRecoveryStatus = 'READY_TO_PAY';
+    if (ord.status === 'COMPLETED' || latestPayment?.status === 'COMPLETED') {
+      recoveryStatus = 'COMPLETED';
+    } else if (
+      orderPayments.some((p) => p.status === 'RECONCILIATION_REQUIRED') ||
+      latestPayment?.status === 'RECONCILIATION_REQUIRED'
+    ) {
+      recoveryStatus = 'RECONCILIATION_REQUIRED';
+    } else if (latestPayment?.status === 'PROCESSING') {
+      recoveryStatus = 'PAYMENT_PROCESSING';
+    } else if (latestPayment?.status === 'PENDING') {
+      recoveryStatus = 'PAYMENT_PENDING_DISPATCH';
+    } else if (
+      latestPayment &&
+      (latestPayment.status === 'FAILED' || latestPayment.status === 'CANCELLED')
+    ) {
+      recoveryStatus = 'RETRY_ALLOWED';
+    }
+
+    return {
+      ...this.mapOrder(ord),
+      resourceId,
+      latestPayment,
+      canRetryPayment,
+      recoveryStatus,
+      items,
+    };
   }
 
   private mapProduct(p: typeof products.$inferSelect): ProductDto {
@@ -1715,6 +2141,11 @@ export class CommerceService {
       amountMinor: pm.amountMinor.toString(),
       currencyCode: 'KES',
       status: pm.status as any,
+      verificationAttempts: pm.verificationAttempts ?? 0,
+      isReconciliationPending:
+        pm.status === 'RECONCILIATION_REQUIRED' ||
+        (pm.providerCode === 'MPESA' && pm.status === 'PENDING'),
+      isRetryableFailure: pm.status === 'FAILED' || pm.status === 'CANCELLED',
       requestedAt: pm.requestedAt,
       completedAt: pm.completedAt,
       failedAt: pm.failedAt,

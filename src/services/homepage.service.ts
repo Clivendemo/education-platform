@@ -135,6 +135,12 @@ export interface HomepageUpdateCardDto {
   summary: string | null;
   publishedAt: string;
   isPinned: boolean;
+  country: {
+    id: string;
+    name: string;
+    isoCode: string;
+    urlPrefix: string;
+  } | null;
   category: {
     id: string;
     name: string;
@@ -1788,10 +1794,15 @@ export class DefaultHomepageService implements HomepageService {
           u.slug,
           u.summary,
           u.published_at,
+          c.id AS country_id,
+          c.name AS country_name,
+          c.iso_code AS country_iso_code,
+          c.url_prefix AS country_url_prefix,
           cat.id AS cat_id,
           cat.name AS cat_name,
           cat.slug AS cat_slug
         FROM "content"."education_updates" u
+        LEFT JOIN "platform"."countries" c ON c.id = u.country_id
         LEFT JOIN "content"."education_update_categories" cat ON cat.id = u.category_id
         WHERE u.id IN (${idArraySql})
           AND "content"."fn_is_homepage_entity_eligible"(
@@ -1811,6 +1822,14 @@ export class DefaultHomepageService implements HomepageService {
           slug: String(row.slug),
           summary: row.summary !== null ? String(row.summary) : null,
           publishedAt: toIsoTimestamp(row.published_at),
+          country: row.country_id
+            ? {
+                id: String(row.country_id),
+                name: String(row.country_name),
+                isoCode: String(row.country_iso_code),
+                urlPrefix: String(row.country_url_prefix),
+              }
+            : null,
           category: row.cat_id
             ? {
                 id: String(row.cat_id),

@@ -11,6 +11,7 @@ export interface CatalogueRouteOptions {
 
 const ListCatalogueQuerySchema = z.object({
   country: z.string().min(1).optional(),
+  pillar: z.string().min(1).optional(),
   resourceType: z.string().min(1).optional(),
   curriculum: z.string().min(1).optional(),
   curriculumVersion: z.string().min(1).optional(),
@@ -34,7 +35,11 @@ const ListCatalogueQuerySchema = z.object({
 });
 
 const IdParamSchema = z.object({
-  id: z.string().uuid('Invalid UUID format'),
+  id: z.string().min(1, 'Identifier must not be empty').max(255),
+});
+
+const DetailQuerySchema = z.object({
+  country: z.string().min(1).max(10).optional(),
 });
 
 export const catalogueRoutes: FastifyPluginAsync<CatalogueRouteOptions> = async (
@@ -67,13 +72,32 @@ export const catalogueRoutes: FastifyPluginAsync<CatalogueRouteOptions> = async 
       return reply.status(400).send({
         error: {
           code: 'INVALID_ID_FORMAT',
+          message: 'The requested catalogue resource id must be a valid identifier.',
+          requestId: request.id,
+        },
+      });
+    }
+
+    const hasSlugSupport = typeof catalogueService.getCatalogueResourceByIdOrSlug === 'function';
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(paramResult.data.id);
+
+    if (!isUuid && !hasSlugSupport) {
+      return reply.status(400).send({
+        error: {
+          code: 'INVALID_ID_FORMAT',
           message: 'The requested catalogue resource id must be a valid UUID.',
           requestId: request.id,
         },
       });
     }
 
-    const resource = await catalogueService.getCatalogueResourceById(paramResult.data.id);
+    const queryResult = DetailQuerySchema.safeParse(request.query);
+    const country = queryResult.success ? queryResult.data.country : undefined;
+
+    const resource = hasSlugSupport
+      ? await catalogueService.getCatalogueResourceByIdOrSlug!(paramResult.data.id, country || 'ke')
+      : await catalogueService.getCatalogueResourceById(paramResult.data.id);
+
     if (!resource) {
       return reply.status(404).send({
         error: {

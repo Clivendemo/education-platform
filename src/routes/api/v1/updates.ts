@@ -59,9 +59,23 @@ const UpdateUpdateBodySchema = z.object({
   resources: z.array(AttachedResourceInputSchema).optional(),
 });
 
+const optionalTrimmedString = z
+  .string()
+  .optional()
+  .transform((val) => {
+    if (val === undefined) return undefined;
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  });
+
 const ListUpdatesQuerySchema = z.object({
-  country: z.string().optional(),
-  category: z.string().optional(),
+  country: optionalTrimmedString,
+  category: optionalTrimmedString,
+  curriculum: optionalTrimmedString,
+  includeRegional: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((val) => (val === undefined ? undefined : val === 'true')),
   search: z.string().optional(),
   status: z.enum(['DRAFT', 'PUBLISHED', 'ARCHIVED']).optional(),
   page: z.coerce.number().int().positive().optional(),

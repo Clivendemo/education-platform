@@ -24,6 +24,14 @@ export interface CalendarOwnershipContext {
 export interface CalendarEventItem {
   id: string;
   calendarId: string;
+  calendarName?: string;
+  academicYear?: string | null;
+  educationLevelId?: string | null;
+  educationLevelName?: string | null;
+  educationLevelSlug?: string | null;
+  curriculumId?: string | null;
+  curriculumName?: string | null;
+  curriculumSlug?: string | null;
   eventTypeId: string;
   eventTypeName: string;
   eventTypeSlug: string;
@@ -47,11 +55,16 @@ export interface CalendarEventItem {
 export interface CalendarContainer {
   id: string;
   name: string;
+  description?: string | null;
   calendarScope: CalendarScope;
   academicYear: string | null;
   countryId: string | null;
   curriculumId: string | null;
+  curriculumName?: string | null;
+  curriculumSlug?: string | null;
   educationLevelId: string | null;
+  educationLevelName?: string | null;
+  educationLevelSlug?: string | null;
   schoolId: string | null;
   userId: string | null;
   sessionId: string | null;
@@ -59,6 +72,34 @@ export interface CalendarContainer {
   expiresAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface OfficialCalendarResponse {
+  calendar: CalendarContainer | null;
+  calendars: CalendarContainer[];
+  events: CalendarEventItem[];
+}
+
+export interface OfficialCalendarEventDetail extends CalendarEventItem {
+  calendar: {
+    id: string;
+    name: string;
+    calendarScope: 'OFFICIAL';
+    academicYear: string | null;
+    description: string | null;
+    curriculumId: string | null;
+    curriculumName: string | null;
+    curriculumSlug: string | null;
+    educationLevelId: string | null;
+    educationLevelName: string | null;
+    educationLevelSlug: string | null;
+  };
+  country: {
+    id: string;
+    name: string;
+    isoCode: string;
+    urlPrefix: string;
+  } | null;
 }
 
 export interface CalendarView {
@@ -99,7 +140,12 @@ export interface CalendarFilterOptions {
   endDate?: string;
   academicYear?: string;
   countryId?: string;
+  country?: string;
+  educationLevelId?: string;
+  educationLevel?: string;
   eventTypeId?: string;
+  eventType?: string;
+  includeShared?: boolean;
 }
 
 export interface ExportCalendarOptions {
@@ -109,6 +155,10 @@ export interface ExportCalendarOptions {
   endDate?: string;
   academicYear?: string;
   countryId?: string;
+  country?: string;
+  educationLevel?: string;
+  eventType?: string;
+  includeShared?: boolean;
 }
 
 export interface ExportCalendarResult {
@@ -174,5 +224,21 @@ export class InvalidEventDateError extends CalendarError {
   constructor(message = 'Invalid calendar event date or time values') {
     super(message, 'INVALID_EVENT_DATE', 400);
     this.name = 'InvalidEventDateError';
+  }
+}
+
+export class InvalidCalendarIdentifierError extends CalendarError {
+  constructor(message = 'Invalid UUID identifier') {
+    super(message, 'VALIDATION_ERROR', 400);
+    this.name = 'InvalidCalendarIdentifierError';
+  }
+}
+
+export class AuthenticatedCalendarSessionConflictError extends CalendarError {
+  constructor(
+    message = 'Authenticated users must use personal /me/calendar endpoints instead of anonymous session endpoints',
+  ) {
+    super(message, 'AUTHENTICATED_CALENDAR_SESSION_CONFLICT', 409);
+    this.name = 'AuthenticatedCalendarSessionConflictError';
   }
 }

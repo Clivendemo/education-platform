@@ -15,6 +15,8 @@ export const DEFAULT_CALENDAR_EVENT_TYPES = [
   { name: 'Training', slug: 'training', description: 'Teacher and student training sessions', displayOrder: 9 },
   { name: 'Personal', slug: 'personal', description: 'Private and personal study events', displayOrder: 10 },
   { name: 'Other', slug: 'other', description: 'General calendar events', displayOrder: 11 },
+  { name: 'Term Dates', slug: 'term-dates', description: 'Official academic term start and closing dates', displayOrder: 12 },
+  { name: 'Half-Term', slug: 'half-term', description: 'Mid-term school breaks and half-term dates', displayOrder: 13 },
 ];
 
 /**
@@ -185,10 +187,7 @@ export async function seedCalendarEventTypes(
     await db.execute(sql`
       INSERT INTO "calendar"."calendar_event_types" ("id", "name", "slug", "description", "status", "display_order")
       VALUES (gen_random_uuid(), ${item.name}, ${item.slug}, ${item.description}, 'ACTIVE', ${item.displayOrder})
-      ON CONFLICT ("slug") DO UPDATE SET
-        "name" = EXCLUDED."name",
-        "description" = EXCLUDED."description",
-        "display_order" = EXCLUDED."display_order"
+      ON CONFLICT ("slug") DO NOTHING
     `);
   }
 }
@@ -200,17 +199,25 @@ export async function setupCalendarSchema(
   await seedCalendarEventTypes(db);
 }
 
+export async function setupAndSeedKenyaCalendar(
+  db: NodePgDatabase<typeof schemas>,
+) {
+  await setupCalendarSchema(db);
+  const { seedKenyaCalendar } = await import('./kenya-calendar.js');
+  return seedKenyaCalendar(db);
+}
+
 // Allow direct execution via tsx
 if (process.argv[1]?.endsWith('calendar-setup.ts')) {
   const db = getDb();
-  setupCalendarSchema(db)
-    .then(async () => {
-      console.log('Calendar schema and default event types initialized successfully.');
+  setupAndSeedKenyaCalendar(db)
+    .then(async (result) => {
+      console.log('Calendar schema, default event types, and Kenya 2027 calendar initialized successfully:', result);
       await closeDatabase();
       process.exit(0);
     })
     .catch(async (err) => {
-      console.error('Error setting up calendar schema:', err);
+      console.error('Error setting up calendar schema and Kenya 2027 seed:', err);
       await closeDatabase();
       process.exit(1);
     });

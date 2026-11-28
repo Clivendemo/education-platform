@@ -1,4 +1,4 @@
-import { eq, and, ne, sql, desc, asc, inArray, or, isNotNull } from 'drizzle-orm';
+import { eq, and, ne, sql, desc, asc, inArray, or, isNotNull, isNull } from 'drizzle-orm';
 import { db as defaultDb, type AppDatabase } from '../db/index.js';
 import {
   educationUpdates,
@@ -63,6 +63,8 @@ export interface UpdateEducationUpdateInput {
 export interface ListUpdatesParams {
   country?: string;
   category?: string;
+  curriculum?: string;
+  includeRegional?: boolean;
   search?: string;
   status?: UpdatePublicationStatus;
   allowedCountryIds?: string[];
@@ -853,23 +855,28 @@ export class EducationUpdateService {
       sql`(${educationUpdates.categoryId} IS NULL OR ${educationUpdateCategories.status} = 'ACTIVE')`,
     ];
 
-    // Filter by Country (isoCode, urlPrefix, or UUID)
-    if (params.country) {
-      const countryInput = params.country.trim();
-      if (UUID_REGEX.test(countryInput)) {
-        conditions.push(eq(educationUpdates.countryId, countryInput));
-      } else {
-        conditions.push(
-          or(
+    const countryInput = params.country?.trim() || '';
+
+    // Filter by Country (isoCode, urlPrefix, or UUID) with opt-in regional inclusion
+    if (countryInput.length > 0) {
+      const countryMatch = UUID_REGEX.test(countryInput)
+        ? eq(educationUpdates.countryId, countryInput)
+        : or(
             eq(sql`LOWER(${countries.urlPrefix})`, countryInput.toLowerCase()),
             eq(sql`UPPER(${countries.isoCode})`, countryInput.toUpperCase()),
-          )!,
-        );
+          )!;
+
+      if (params.includeRegional === true) {
+        conditions.push(or(isNull(educationUpdates.countryId), countryMatch)!);
+      } else {
+        conditions.push(countryMatch);
       }
+    } else if (params.includeRegional === false) {
+      conditions.push(isNotNull(educationUpdates.countryId));
     }
 
     // Filter by Category (slug or UUID)
-    if (params.category) {
+    if (params.category && params.category.trim().length > 0) {
       const catInput = params.category.trim();
       if (UUID_REGEX.test(catInput)) {
         conditions.push(eq(educationUpdates.categoryId, catInput));
@@ -880,13 +887,131 @@ export class EducationUpdateService {
       }
     }
 
-    // Search term in title or summary
+    // Filter by Curriculum (UUID or country-unambiguous slug)
+    if (params.curriculum && params.curriculum.trim().length > 0) {
+      const currInput = params.curriculum.trim();
+      if (UUID_REGEX.test(currInput)) {
+        conditions.push(
+          sql`EXISTS (
+            SELECT 1
+            FROM "content"."education_update_curricula" euc
+            INNER JOIN "curriculum"."curricula" cur ON cur.id = euc.curriculum_id
+            WHERE euc.update_id = ${educationUpdates.id}
+              AND cur.id = ${currInput}::uuid
+              AND cur.status = 'ACTIVE'
+          )`,
+        );
+      } else {
+        const currSlugLower = currInput.toLowerCase();
+        if (countryInput.length > 0) {
+          const resolvedCountryId = UUID_REGEX.test(countryInput)
+            ? countryInput
+            : await this.resolveCountryIdByIdentifier(countryInput);
+
+          if (!resolvedCountryId) {
+            return {
+              data: [],
+              meta: {
+                page,
+                pageSize,
+                total: 0,
+                hasMore: false,
+              },
+            };
+          }
+
+          const matchingCurricula = await this.db
+            .select({ id: curricula.id })
+            .from(curricula)
+            .innerJoin(countries, eq(countries.id, curricula.countryId))
+            .where(
+              and(
+                eq(curricula.countryId, resolvedCountryId),
+                eq(sql`LOWER(${curricula.slug})`, currSlugLower),
+                eq(curricula.status, 'ACTIVE'),
+                eq(countries.status, 'ACTIVE'),
+              ),
+            )
+            .limit(2);
+
+          if (matchingCurricula.length === 0) {
+            return {
+              data: [],
+              meta: {
+                page,
+                pageSize,
+                total: 0,
+                hasMore: false,
+              },
+            };
+          }
+
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1
+              FROM "content"."education_update_curricula" euc
+              WHERE euc.update_id = ${educationUpdates.id}
+                AND euc.curriculum_id = ${matchingCurricula[0].id}::uuid
+            )`,
+          );
+        } else {
+          const matchingCurricula = await this.db
+            .select({ id: curricula.id })
+            .from(curricula)
+            .innerJoin(countries, eq(countries.id, curricula.countryId))
+            .where(
+              and(
+                eq(sql`LOWER(${curricula.slug})`, currSlugLower),
+                eq(curricula.status, 'ACTIVE'),
+                eq(countries.status, 'ACTIVE'),
+              ),
+            )
+            .limit(2);
+
+          if (matchingCurricula.length > 1) {
+            throw new EducationUpdateError(
+              `Curriculum slug '${currInput}' matches multiple active countries. Specify 'country' or use curriculum UUID.`,
+              400,
+              'AMBIGUOUS_CURRICULUM',
+            );
+          }
+
+          if (matchingCurricula.length === 0) {
+            return {
+              data: [],
+              meta: {
+                page,
+                pageSize,
+                total: 0,
+                hasMore: false,
+              },
+            };
+          }
+
+          conditions.push(
+            sql`EXISTS (
+              SELECT 1
+              FROM "content"."education_update_curricula" euc
+              WHERE euc.update_id = ${educationUpdates.id}
+                AND euc.curriculum_id = ${matchingCurricula[0].id}::uuid
+            )`,
+          );
+        }
+      }
+    }
+
+    // Search term in title, summary, or body (case-insensitive)
     if (params.search && params.search.trim().length > 0) {
-      const term = `%${params.search.trim().toLowerCase()}%`;
+      const escaped = params.search
+        .trim()
+        .toLowerCase()
+        .replace(/[!%_]/g, (ch) => `!${ch}`);
+      const term = `%${escaped}%`;
       conditions.push(
         or(
-          sql`LOWER(${educationUpdates.title}) LIKE ${term}`,
-          sql`LOWER(COALESCE(${educationUpdates.summary}, '')) LIKE ${term}`,
+          sql`LOWER(${educationUpdates.title}) LIKE ${term} ESCAPE '!'`,
+          sql`LOWER(COALESCE(${educationUpdates.summary}, '')) LIKE ${term} ESCAPE '!'`,
+          sql`LOWER(${educationUpdates.body}) LIKE ${term} ESCAPE '!'`,
         )!,
       );
     }
@@ -931,7 +1056,11 @@ export class EducationUpdateService {
         eq(educationUpdateCategories.id, educationUpdates.categoryId),
       )
       .where(whereClause)
-      .orderBy(desc(educationUpdates.publishedAt), desc(educationUpdates.createdAt))
+      .orderBy(
+        desc(educationUpdates.publishedAt),
+        desc(educationUpdates.createdAt),
+        asc(educationUpdates.id),
+      )
       .limit(pageSize)
       .offset(offset);
 

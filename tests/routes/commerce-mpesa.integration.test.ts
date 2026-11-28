@@ -38,8 +38,41 @@ describe('Commerce HTTP Route M-Pesa Integration Tests', () => {
   let userAId: string;
 
   const createdProductIds: string[] = [];
+  const createdResourceIds: string[] = [];
   const createdOrderIds: string[] = [];
   const createdEntitlementIds: string[] = [];
+
+  async function createIsolatedOffer(label: string) {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const [r] = await withDbRetry(async () =>
+      db
+        .insert(resources)
+        .values({
+          countryId: testCountryId,
+          resourceTypeId: testResourceTypeId,
+          title: `${label} ${suffix}`,
+          slug: `route-mpesa-iso-${suffix}`,
+          status: 'PUBLISHED',
+          qualityLabel: 'PREMIUM',
+        })
+        .returning(),
+    );
+    createdResourceIds.push(r.id);
+
+    const prod = await testCommerceService.createProduct({
+      name: label,
+      productType: 'RESOURCE',
+      resourceId: r.id,
+    });
+    createdProductIds.push(prod.id);
+
+    const off = await testCommerceService.createOffer({
+      productId: prod.id,
+      priceMinor: 25000n,
+      commercialStatus: 'ACTIVE',
+    });
+    return { resourceId: r.id, offerId: off.id };
+  }
 
   beforeAll(async () => {
     await withDbRetry(() => setupCommerceSchema(db));
@@ -158,6 +191,11 @@ describe('Commerce HTTP Route M-Pesa Integration Tests', () => {
         await db.delete(products).where(eq(products.id, prodId));
       }).catch(() => {});
     }
+    for (const resId of createdResourceIds) {
+      await withDbRetry(async () => {
+        await db.delete(resources).where(eq(resources.id, resId));
+      }).catch(() => {});
+    }
     if (testResourceId) {
       await withDbRetry(async () => {
         await db.delete(resources).where(eq(resources.id, testResourceId));
@@ -182,12 +220,13 @@ describe('Commerce HTTP Route M-Pesa Integration Tests', () => {
 
   describe('1. POST /api/v1/payments (M-Pesa STK Push Initiation)', () => {
     it('initiates M-Pesa STK push and redacts CheckoutRequestID from learner DTO (W1-AC-03)', async () => {
+      const { offerId: isoOfferId } = await createIsolatedOffer('Route STK Test');
       const checkoutRes = await app.inject({
         method: 'POST',
         url: '/api/v1/checkout',
         headers: { cookie: `${SESSION_COOKIE_NAME}=${userAToken}` },
         payload: {
-          items: [{ offerId: testOfferId, quantity: 1 }],
+          items: [{ offerId: isoOfferId, quantity: 1 }],
         },
       });
       expect(checkoutRes.statusCode).toBe(201);
@@ -216,8 +255,9 @@ describe('Commerce HTTP Route M-Pesa Integration Tests', () => {
     });
 
     it('rejects invalid Kenyan phone number with 400 MPESA_PHONE_INVALID', async () => {
+      const { offerId: isoOfferId } = await createIsolatedOffer('Route Invalid Phone Test');
       const order = await testCommerceService.createOrder(userAId, {
-        items: [{ offerId: testOfferId, quantity: 1 }],
+        items: [{ offerId: isoOfferId, quantity: 1 }],
       });
       createdOrderIds.push(order.id);
 

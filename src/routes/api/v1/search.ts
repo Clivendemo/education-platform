@@ -42,6 +42,7 @@ const SearchQuerySchema = z.object({
     .min(1, "Search query 'q' must not be empty")
     .refine((val) => val.trim().length > 0, "Search query 'q' must not be empty"),
   country: z.string().min(1).optional(),
+  pillar: z.string().min(1).optional(),
   resourceType: z.string().min(1).optional(),
   curriculum: z.string().min(1).optional(),
   curriculumVersion: z.string().min(1).optional(),

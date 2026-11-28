@@ -4,7 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "PORT=3000 tsx watch src/server.ts",
+    "dev": "tsx scripts/dev-runner.ts",
+    "dev:backend": "PORT=3001 tsx watch src/server.ts",
+    "dev:frontend": "cd web && FASTIFY_INTERNAL_URL=http://127.0.0.1:3001 PORT=3000 next dev --port 3000",
     "build": "tsc -p tsconfig.build.json",
     "start": "PORT=3000 node dist/server.js",
     "test": "vitest run --fileParallelism=false --maxWorkers=1",

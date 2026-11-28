@@ -1,9 +1,79 @@
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { PDFDocument, rgb, StandardFonts, type PDFFont } from 'pdf-lib';
 import type {
   CalendarExportProvider,
   CalendarExportParams,
   CalendarExportResult,
 } from './calendar-export-provider.interface.js';
+
+const WIN_ANSI_REPLACEMENTS: Record<string, string> = {
+  '\u2013': '-',
+  '\u2014': '-',
+  '\u2015': '-',
+  '\u2212': '-',
+  '\u2018': "'",
+  '\u2019': "'",
+  '\u201A': "'",
+  '\u201C': '"',
+  '\u201D': '"',
+  '\u201E': '"',
+  '\u2022': '*',
+  '\u2026': '...',
+  '\u00A0': ' ',
+  '\u2192': '->',
+  '\u2190': '<-',
+};
+
+/**
+ * Normalizes and strips characters outside WinAnsi / printable Latin-1 so StandardFonts.Helvetica
+ * never throws `WinAnsi cannot encode ...` on user-supplied titles, locations, or descriptions.
+ */
+export function sanitizePdfText(raw: string | null | undefined): string {
+  if (!raw) {
+    return '';
+  }
+
+  let out = '';
+  for (const ch of raw.replace(/[\r\n\t]+/g, ' ')) {
+    const mapped = WIN_ANSI_REPLACEMENTS[ch];
+    if (mapped !== undefined) {
+      out += mapped;
+      continue;
+    }
+    const code = ch.codePointAt(0);
+    if (code === undefined) {
+      continue;
+    }
+    if ((code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff)) {
+      out += ch;
+    }
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function fitPdfTextToWidth(
+  raw: string,
+  font: PDFFont,
+  fontSize: number,
+  maxWidth: number,
+): string {
+  const clean = sanitizePdfText(raw);
+  if (!clean) {
+    return '';
+  }
+  if (font.widthOfTextAtSize(clean, fontSize) <= maxWidth) {
+    return clean;
+  }
+  const ellipsis = '...';
+  let truncated = clean;
+  while (truncated.length > 1) {
+    truncated = truncated.slice(0, -1).trimEnd();
+    const candidate = `${truncated}${ellipsis}`;
+    if (font.widthOfTextAtSize(candidate, fontSize) <= maxWidth) {
+      return candidate;
+    }
+  }
+  return ellipsis;
+}
 
 export class PdfCalendarExportProvider implements CalendarExportProvider {
   readonly supportedFormat = 'PDF' as const;
@@ -34,8 +104,9 @@ export class PdfCalendarExportProvider implements CalendarExportProvider {
     };
 
     // 1. Header Banner
-    const docTitle = title || calendar.name || 'Academic Calendar';
-    page.drawText(docTitle, {
+    const rawTitle = title || calendar.name || 'ElimuPin Personal Term Calendar';
+    const safeDocTitle = fitPdfTextToWidth(rawTitle, helveticaBold, 20, contentWidth) || 'ElimuPin Personal Term Calendar';
+    page.drawText(safeDocTitle, {
       x: margin,
       y,
       size: 20,
@@ -47,15 +118,21 @@ export class PdfCalendarExportProvider implements CalendarExportProvider {
     // Subtitle / Scope details
     const subtitleParts: string[] = [];
     if (academicYear || calendar.academicYear) {
-      subtitleParts.push(`Academic Year: ${academicYear || calendar.academicYear}`);
+      subtitleParts.push(`Academic Year: ${sanitizePdfText(academicYear || calendar.academicYear)}`);
     }
     if (countryName) {
-      subtitleParts.push(`Country: ${countryName}`);
+      subtitleParts.push(`Country: ${sanitizePdfText(countryName)}`);
     }
-    subtitleParts.push(`Scope: ${calendar.calendarScope}`);
+    subtitleParts.push(`Scope: ${sanitizePdfText(calendar.calendarScope)}`);
     subtitleParts.push(`Generated: ${new Date().toISOString().split('T')[0]}`);
 
-    page.drawText(subtitleParts.join('  |  '), {
+    const subtitleText = fitPdfTextToWidth(
+      subtitleParts.join('  |  '),
+      helvetica,
+      10,
+      contentWidth,
+    );
+    page.drawText(subtitleText, {
       x: margin,
       y,
       size: 10,
@@ -81,7 +158,7 @@ export class PdfCalendarExportProvider implements CalendarExportProvider {
       checkPageBreak(50);
 
       // Section Header
-      page.drawText(`${sectionTitle} (${sectionEvents.length})`, {
+      page.drawText(sanitizePdfText(`${sectionTitle} (${sectionEvents.length})`), {
         x: margin,
         y,
         size: 14,
@@ -113,8 +190,8 @@ export class PdfCalendarExportProvider implements CalendarExportProvider {
       });
 
       page.drawText('DATE', { x: margin + 8, y, size: 9, font: helveticaBold, color: rgb(0.3, 0.35, 0.4) });
-      page.drawText('TYPE', { x: margin + 95, y, size: 9, font: helveticaBold, color: rgb(0.3, 0.35, 0.4) });
-      page.drawText('EVENT TITLE', { x: margin + 185, y, size: 9, font: helveticaBold, color: rgb(0.3, 0.35, 0.4) });
+      page.drawText('TYPE', { x: margin + 115, y, size: 9, font: helveticaBold, color: rgb(0.3, 0.35, 0.4) });
+      page.drawText('EVENT TITLE', { x: margin + 195, y, size: 9, font: helveticaBold, color: rgb(0.3, 0.35, 0.4) });
       page.drawText('LOCATION / DETAILS', { x: margin + 370, y, size: 9, font: helveticaBold, color: rgb(0.3, 0.35, 0.4) });
       y -= 20;
 
@@ -127,18 +204,23 @@ export class PdfCalendarExportProvider implements CalendarExportProvider {
           ? `${ev.startDate} to ${ev.endDate}`
           : ev.startDate;
 
-        page.drawText(dateStr, {
+        page.drawText(fitPdfTextToWidth(dateStr, helveticaBold, 8, 102), {
           x: margin + 8,
           y,
-          size: 8.5,
+          size: 8,
           font: helveticaBold,
           color: rgb(0.15, 0.2, 0.25),
         });
 
         // Type
-        const typeStr = (ev.eventTypeName || ev.eventTypeSlug || 'Event').substring(0, 16);
+        const typeStr = fitPdfTextToWidth(
+          ev.eventTypeName || ev.eventTypeSlug || 'Event',
+          helvetica,
+          8.5,
+          75,
+        );
         page.drawText(typeStr, {
-          x: margin + 95,
+          x: margin + 115,
           y,
           size: 8.5,
           font: helvetica,
@@ -146,9 +228,9 @@ export class PdfCalendarExportProvider implements CalendarExportProvider {
         });
 
         // Title
-        const titleStr = ev.title.length > 34 ? `${ev.title.substring(0, 32)}...` : ev.title;
+        const titleStr = fitPdfTextToWidth(ev.title, helveticaBold, 8.5, 168) || 'Scheduled Event';
         page.drawText(titleStr, {
-          x: margin + 185,
+          x: margin + 195,
           y,
           size: 8.5,
           font: helveticaBold,
@@ -158,13 +240,15 @@ export class PdfCalendarExportProvider implements CalendarExportProvider {
         // Location / Time
         const detailParts: string[] = [];
         if (!ev.allDay && ev.startTime) {
-          detailParts.push(`${ev.startTime}${ev.endTime ? `-${ev.endTime}` : ''}`);
+          const startLabel = ev.startTime.slice(0, 5);
+          const endLabel = ev.endTime ? ev.endTime.slice(0, 5) : '';
+          detailParts.push(`${startLabel}${endLabel ? `-${endLabel}` : ''}`);
         }
         if (ev.location) {
           detailParts.push(ev.location);
         }
         const detailStr = detailParts.join(' | ') || (ev.allDay ? 'All Day' : '-');
-        const truncDetail = detailStr.length > 24 ? `${detailStr.substring(0, 22)}..` : detailStr;
+        const truncDetail = fitPdfTextToWidth(detailStr, helvetica, 8.5, contentWidth - 375) || '-';
 
         page.drawText(truncDetail, {
           x: margin + 370,
@@ -200,7 +284,7 @@ export class PdfCalendarExportProvider implements CalendarExportProvider {
     const totalPages = pdfDoc.getPageCount();
     for (let i = 0; i < totalPages; i++) {
       const p = pdfDoc.getPage(i);
-      p.drawText(`Page ${i + 1} of ${totalPages} - Education Platform Calendar`, {
+      p.drawText(`Page ${i + 1} of ${totalPages} - ElimuPin Academic Calendar`, {
         x: margin,
         y: 25,
         size: 8,
@@ -211,7 +295,12 @@ export class PdfCalendarExportProvider implements CalendarExportProvider {
 
     const pdfBytes = await pdfDoc.save();
     const buffer = Buffer.from(pdfBytes);
-    const sanitizedTitle = docTitle.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
+    const sanitizedBase = sanitizePdfText(rawTitle)
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '')
+      .toLowerCase();
+    const sanitizedTitle = sanitizedBase || 'elimupin_calendar';
     const filename = `${sanitizedTitle}-${new Date().toISOString().split('T')[0]}.pdf`;
 
     return {

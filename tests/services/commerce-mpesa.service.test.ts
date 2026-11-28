@@ -32,7 +32,40 @@ describe('CommerceService M-Pesa Integration Tests', () => {
 
   const createdOrderIds: string[] = [];
   const createdProductIds: string[] = [];
+  const createdResourceIds: string[] = [];
   const createdEntitlementIds: string[] = [];
+
+  async function createIsolatedOffer(label: string) {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const [r] = await withDbRetry(async () =>
+      db
+        .insert(resources)
+        .values({
+          countryId: testCountryId,
+          resourceTypeId: testResourceTypeId,
+          title: `${label} ${suffix}`,
+          slug: `mpesa-iso-${suffix}`,
+          status: 'PUBLISHED',
+          qualityLabel: 'PREMIUM',
+        })
+        .returning(),
+    );
+    createdResourceIds.push(r.id);
+
+    const prod = await commerceService.createProduct({
+      name: label,
+      productType: 'RESOURCE',
+      resourceId: r.id,
+    });
+    createdProductIds.push(prod.id);
+
+    const off = await commerceService.createOffer({
+      productId: prod.id,
+      priceMinor: 20000n,
+      commercialStatus: 'ACTIVE',
+    });
+    return { resourceId: r.id, offerId: off.id };
+  }
 
   beforeAll(async () => {
     await withDbRetry(() => setupCommerceSchema(db));
@@ -140,6 +173,11 @@ describe('CommerceService M-Pesa Integration Tests', () => {
         await db.delete(products).where(eq(products.id, prodId));
       }).catch(() => {});
     }
+    for (const resId of createdResourceIds) {
+      await withDbRetry(async () => {
+        await db.delete(resources).where(eq(resources.id, resId));
+      }).catch(() => {});
+    }
     if (testResourceId) {
       await withDbRetry(async () => {
         await db.delete(resources).where(eq(resources.id, testResourceId));
@@ -164,8 +202,9 @@ describe('CommerceService M-Pesa Integration Tests', () => {
 
   describe('1. M-Pesa STK Push Initiation', () => {
     it('initiates STK push, redacts providerReference from learner DTO (W1-AC-03), and schedules reconciliation', async () => {
+      const { offerId: isoOfferId } = await createIsolatedOffer('STK Push Test');
       const order = await commerceService.createOrder(userAId, {
-        items: [{ offerId: testOfferId, quantity: 1 }],
+        items: [{ offerId: isoOfferId, quantity: 1 }],
       });
       createdOrderIds.push(order.id);
 
@@ -286,8 +325,9 @@ describe('CommerceService M-Pesa Integration Tests', () => {
     });
 
     it('ensures callback idempotency: duplicate successful callback does not re-grant entitlements or mutate records', async () => {
+      const { offerId: isoOfferId } = await createIsolatedOffer('Callback Idempotency Test');
       const order = await commerceService.createOrder(userAId, {
-        items: [{ offerId: testOfferId, quantity: 1 }],
+        items: [{ offerId: isoOfferId, quantity: 1 }],
       });
       createdOrderIds.push(order.id);
 
@@ -334,8 +374,9 @@ describe('CommerceService M-Pesa Integration Tests', () => {
     });
 
     it('marks payment CANCELLED only when authoritative Daraja query confirms ResultCode 1032', async () => {
+      const { offerId: isoOfferId } = await createIsolatedOffer('Cancel 1032 Test');
       const order = await commerceService.createOrder(userAId, {
-        items: [{ offerId: testOfferId, quantity: 1 }],
+        items: [{ offerId: isoOfferId, quantity: 1 }],
       });
       createdOrderIds.push(order.id);
 
@@ -451,8 +492,9 @@ describe('CommerceService M-Pesa Integration Tests', () => {
       }
 
       // Case B: Authoritative DB order/payment amount mismatch parks in RECONCILIATION_REQUIRED with 0 entitlements
+      const { offerId: isoOfferMismatch } = await createIsolatedOffer('Amount Mismatch Test');
       const orderMismatch = await commerceService.createOrder(userAId, {
-        items: [{ offerId: testOfferId, quantity: 1 }],
+        items: [{ offerId: isoOfferMismatch, quantity: 1 }],
       });
       createdOrderIds.push(orderMismatch.id);
 
@@ -512,8 +554,9 @@ describe('CommerceService M-Pesa Integration Tests', () => {
     });
 
     it('is race-safe when concurrent duplicate callbacks arrive simultaneously', async () => {
+      const { offerId: isoOfferRace } = await createIsolatedOffer('Concurrent Callback Test');
       const order = await commerceService.createOrder(userAId, {
-        items: [{ offerId: testOfferId, quantity: 1 }],
+        items: [{ offerId: isoOfferRace, quantity: 1 }],
       });
       createdOrderIds.push(order.id);
 

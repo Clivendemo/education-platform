@@ -1,4 +1,7 @@
 import type { CatalogueResourceSummary, PaginatedResult } from '../catalogue.service.js';
+import type { ResourceCommerceSummary } from '../commerce/resource-pricing.js';
+
+export type { ResourceCommerceSummary };
 
 export interface SearchQuery {
   q: string;
@@ -21,6 +24,7 @@ export interface SearchQuery {
 
 export interface SearchResultItem extends CatalogueResourceSummary {
   searchScore?: number;
+  commerce?: ResourceCommerceSummary;
 }
 
 export interface AutocompleteSuggestion {

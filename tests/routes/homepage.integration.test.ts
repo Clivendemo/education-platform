@@ -981,6 +981,15 @@ describe.skipIf(!isDbAvailable)(
         expect(livePublic1.json().data.sections[2].items[0].isPinned).toBe(
           true,
         );
+        const liveUpdateCard = livePublic1.json().data.sections[3].items[0];
+        expect(liveUpdateCard).toBeDefined();
+        expect(liveUpdateCard.id).toBe(countryAUpdateId);
+        expect(liveUpdateCard.country).toEqual({
+          id: countryAId,
+          name: expect.any(String),
+          isoCode: countryAIso,
+          urlPrefix: countryAPrefix,
+        });
 
         // 5. Create & Publish vPub2 (cloning from vPub1, switching curated_resources item to countryAResource2Id)
         const vPub2DraftRes = await app.inject({
