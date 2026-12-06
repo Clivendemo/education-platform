@@ -17,10 +17,27 @@ import {
 import { AuthProvider } from '@/lib/auth/auth-context';
 import { ThemeProvider } from '@/providers/theme-provider';
 
-const mockPush = vi.fn();
-const mockReplace = vi.fn();
-const mockRefresh = vi.fn();
+const { mockPush, mockReplace, mockRefresh, mockRedirect, mockGetServerAuthenticatedUser } =
+  vi.hoisted(() => ({
+    mockPush: vi.fn(),
+    mockReplace: vi.fn(),
+    mockRefresh: vi.fn(),
+    mockRedirect: vi.fn((url: string) => {
+      throw new Error(`NEXT_REDIRECT:${url}`);
+    }),
+    mockGetServerAuthenticatedUser: vi.fn(),
+  }));
 
+vi.mock('server-only', () => ({}));
+vi.mock('next/headers', () => ({
+  cookies: vi.fn(async () => ({
+    get: vi.fn(),
+    getAll: vi.fn(() => []),
+  })),
+}));
+vi.mock('@/lib/auth/server-auth', () => ({
+  getServerAuthenticatedUser: mockGetServerAuthenticatedUser,
+}));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
     push: mockPush,
@@ -29,6 +46,7 @@ vi.mock('next/navigation', () => ({
   }),
   usePathname: () => '/dashboard/settings',
   useSearchParams: () => new URLSearchParams(),
+  redirect: mockRedirect,
 }));
 
 const emptyProfileData = {
@@ -120,26 +138,13 @@ describe('Account Settings Track 1 Contracts (/dashboard/settings)', () => {
     vi.clearAllMocks();
   });
 
-  it('1. gates /dashboard/settings for unauthenticated visitors and redirects to /login?next=%2Fdashboard%2Fsettings', async () => {
-    const requestMock = vi.fn().mockRejectedValue(
-      new ApiClientError({
-        status: 401,
-        code: 'UNAUTHENTICATED',
-        message: 'Authentication required.',
-      }),
+  it('1. gates /dashboard/settings server-side for unauthenticated visitors and redirects to /login?next=%2Fdashboard%2Fsettings', async () => {
+    mockGetServerAuthenticatedUser.mockResolvedValueOnce(null);
+
+    await expect(AccountSettingsPage()).rejects.toThrow(
+      'NEXT_REDIRECT:/login?next=%2Fdashboard%2Fsettings',
     );
-    const mockAuthClient = { request: requestMock } as unknown as BrowserApiClient;
-
-    render(
-      <AuthProvider apiClient={mockAuthClient}>
-        <AccountSettingsPage />
-      </AuthProvider>,
-    );
-
-    await waitFor(() => {
-      expect(mockReplace).toHaveBeenCalledWith('/login?next=%2Fdashboard%2Fsettings');
-    });
-
+    expect(mockRedirect).toHaveBeenCalledWith('/login?next=%2Fdashboard%2Fsettings');
     expect(screen.queryByTestId('account-settings-shell')).not.toBeInTheDocument();
   });
 
@@ -171,7 +176,7 @@ describe('Account Settings Track 1 Contracts (/dashboard/settings)', () => {
     );
     expect(screen.getByTestId('settings-account-phone')).toHaveTextContent('+254712345678');
     expect(screen.getByTestId('settings-account-status')).toHaveTextContent('ACTIVE');
-    expect(screen.getByTestId('settings-account-role')).toHaveTextContent('standard user');
+    expect(screen.getByTestId('settings-account-role')).toHaveTextContent('Member');
     expect(screen.getByTestId('settings-account-created-at')).toHaveTextContent('15 Jan 2026');
 
     expect(

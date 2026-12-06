@@ -25,9 +25,12 @@ import { CommerceService } from '../../src/services/commerce/commerce.service.js
 import { seedRolesAndPermissions } from '../../src/db/seeds/roles-permissions.js';
 import { buildApp } from '../../src/app.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Contributor Finance HTTP Route & Commerce Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Contributor Finance HTTP Route & Commerce Integration Tests', () => {
   const authService = new DefaultAuthService(db);
   const rbacService = new DefaultRbacService(db);
   const testCommerceService = new CommerceService({

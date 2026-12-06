@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
-import { getDb, closeDatabase } from '../../src/db/index.js';
+import { getDb, closeDatabase, type AppDatabase } from '../../src/db/index.js';
 import {
   countries,
   resourceTypes,
@@ -16,6 +16,7 @@ import {
   users,
 } from '../../src/db/schemas.js';
 import { buildApp } from '../../src/app.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
 import { FileStorageService } from '../../src/services/file-storage.service.js';
 import { FileProcessingWorker } from '../../src/services/file-processing.worker.js';
@@ -157,10 +158,14 @@ async function startMockClamdServer(
   };
 }
 
-describe('Wave 1 WP6: Upload Quarantine, Magic-Byte/ZIP Validation, Clamd Lease Fencing, SHA-256 Recovery & Session Revocation', () => {
-  const db = getDb();
-  const publicationService = new DbPublicationService(db);
-  const authService = new DefaultAuthService(db);
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)(
+  'Wave 1 WP6: Upload Quarantine, Magic-Byte/ZIP Validation, Clamd Lease Fencing, SHA-256 Recovery & Session Revocation',
+  () => {
+  let db: AppDatabase;
+  let publicationService: DbPublicationService;
+  let authService: DefaultAuthService;
 
   let countryId: string;
   let resourceTypeId: string;
@@ -168,6 +173,9 @@ describe('Wave 1 WP6: Upload Quarantine, Magic-Byte/ZIP Validation, Clamd Lease 
   const cleanupUserIds: string[] = [];
 
   beforeAll(async () => {
+    db = getDb();
+    publicationService = new DbPublicationService(db);
+    authService = new DefaultAuthService(db);
     await withDbRetry(() => runPlatformMigrations(db));
 
     const [c] = await db

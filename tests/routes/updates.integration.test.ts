@@ -15,9 +15,12 @@ import { seedRolesAndPermissions } from '../../src/db/seeds/roles-permissions.js
 import { seedEducationUpdateCategories } from '../../src/db/seeds/education-updates-categories.js';
 import { buildApp } from '../../src/app.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Prompt 23: Education Updates Fastify API Integration', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Prompt 23: Education Updates Fastify API Integration', () => {
   const updateService = new EducationUpdateService(db);
   const authService = new DefaultAuthService(db);
   const rbacService = new DefaultRbacService(db);

@@ -11,9 +11,12 @@ import {
 } from '../../src/db/schemas.js';
 import { EducationUpdateService } from '../../src/services/education-update.service.js';
 import { seedEducationUpdateCategories } from '../../src/db/seeds/education-updates-categories.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Prompt 23: Education Updates Service & Invariants', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Prompt 23: Education Updates Service & Invariants', () => {
   const service = new EducationUpdateService(db);
 
   let kenyaId: string;

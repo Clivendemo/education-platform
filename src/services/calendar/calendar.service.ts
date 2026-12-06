@@ -33,6 +33,7 @@ import {
   type ExportCalendarOptions,
   type ExportCalendarResult,
   CalendarError,
+  CalendarExportExpiredError,
   CalendarNotFoundError,
   CalendarEventNotFoundError,
   UnauthorizedCalendarAccessError,
@@ -125,19 +126,12 @@ export class CalendarService {
       .limit(1);
 
     if (existing) {
-      // If already expired, re-initialize cleanly
-      if (existing.expiresAt && existing.expiresAt <= now) {
-        const [renewed] = await this.db
-          .update(calendars)
-          .set({
-            name: 'My Personal Calendar',
-            status: 'ACTIVE',
-            expiresAt: newExpiresAt,
-            updatedAt: now,
-          })
-          .where(eq(calendars.id, existing.id))
-          .returning();
-        return this.mapCalendarContainer(renewed);
+      if (
+        existing.status !== 'ACTIVE' ||
+        !existing.expiresAt ||
+        existing.expiresAt <= now
+      ) {
+        throw new ExpiredSessionError();
       }
 
       // Touch active session with rolling TTL
@@ -147,8 +141,11 @@ export class CalendarService {
           expiresAt: newExpiresAt,
           updatedAt: now,
         })
-        .where(eq(calendars.id, existing.id))
+        .where(and(eq(calendars.id, existing.id), eq(calendars.status, 'ACTIVE')))
         .returning();
+      if (!updated) {
+        throw new ExpiredSessionError();
+      }
       return this.mapCalendarContainer(updated);
     }
 
@@ -987,7 +984,7 @@ export class CalendarService {
         };
       }
 
-      if (anonCal.expiresAt && anonCal.expiresAt <= now) {
+      if (!anonCal.expiresAt || anonCal.expiresAt <= now) {
         throw new ExpiredSessionError();
       }
 
@@ -1200,7 +1197,7 @@ export class CalendarService {
 
     const nowMs = Date.now();
     if (rec.expiresAt && rec.expiresAt.getTime() <= nowMs) {
-      throw new ExpiredSessionError('This calendar export has expired');
+      throw new CalendarExportExpiredError('This calendar export has expired');
     }
 
     let downloadUrl = '';
@@ -1295,13 +1292,15 @@ export class CalendarService {
         if (
           context.isAuthenticated ||
           !context.sessionId ||
-          cal.sessionId !== context.sessionId ||
-          cal.status !== 'ACTIVE'
+          cal.sessionId !== context.sessionId
         ) {
           throw new UnauthorizedCalendarAccessError();
         }
-        if (cal.expiresAt && cal.expiresAt <= now) {
+        if (cal.status === 'ARCHIVED' || !cal.expiresAt || cal.expiresAt <= now) {
           throw new ExpiredSessionError();
+        }
+        if (cal.status !== 'ACTIVE') {
+          throw new UnauthorizedCalendarAccessError();
         }
       } else if (cal.calendarScope === 'OFFICIAL') {
         if (mode === 'write') {
@@ -1530,7 +1529,7 @@ export class CalendarService {
       educationLevelSlug: metadata?.educationLevelSlug,
       schoolId: row.schoolId,
       userId: row.userId,
-      sessionId: row.sessionId,
+      sessionId: null,
       status: row.status as CalendarContainer['status'],
       expiresAt: row.expiresAt,
       createdAt: row.createdAt,

@@ -28,6 +28,11 @@ import {
 } from '../contributor-finance.service.js';
 import { env } from '../../config/env.js';
 import {
+  defaultNotificationService,
+  type NotificationService,
+} from '../notification.service.js';
+import { scrubSensitiveString } from '../../utils/log-redactor.js';
+import {
   isWholeKesPurchasablePriceMinor,
   selectAuthoritativeOfferForResource,
 } from './resource-pricing.js';
@@ -161,6 +166,7 @@ export interface CommerceServiceOptions {
   paymentProvider?: PaymentProvider;
   paymentProviders?: Map<string, PaymentProvider> | Record<string, PaymentProvider>;
   contributorFinanceService?: ContributorFinanceService;
+  notificationService?: NotificationService;
   allowSimulation?: boolean;
   nodeEnv?: 'development' | 'test' | 'production';
 }
@@ -168,6 +174,7 @@ export interface CommerceServiceOptions {
 export class CommerceService {
   private readonly db: NodePgDatabase<typeof schemas>;
   private readonly contributorFinanceService: ContributorFinanceService;
+  private readonly notificationService: NotificationService;
   private readonly providers: Map<string, PaymentProvider> = new Map();
   private readonly simulationEnabled: boolean;
   private readonly effectiveNodeEnv: 'development' | 'test' | 'production';
@@ -177,6 +184,8 @@ export class CommerceService {
     this.db = options.db ?? defaultDb;
     this.contributorFinanceService =
       options.contributorFinanceService ?? defaultContributorFinanceService;
+    this.notificationService =
+      options.notificationService ?? defaultNotificationService;
     this.effectiveNodeEnv = options.nodeEnv ?? env.NODE_ENV;
 
     // W1-AC-03: Simulation is strictly banned in production regardless of options
@@ -1088,11 +1097,13 @@ export class CommerceService {
         throw new PaymentNotFoundError();
       }
 
-      if (lockedPayment.status === 'COMPLETED') {
+      if (lockedPayment.status === 'COMPLETED' || lockedOrder.status === 'COMPLETED') {
         return {
           payment: lockedPayment,
           order: lockedOrder,
           entitlementsGranted: 0,
+          newlySettled: false as const,
+          resourceTitle: null as string | null,
         };
       }
 
@@ -1122,6 +1133,14 @@ export class CommerceService {
         providerPayload: input.payload ?? (lockedPayment.providerPayload as Record<string, unknown> | null),
       });
     });
+
+    if (settled.newlySettled) {
+      await this.emitPaymentCompletedNotification({
+        order: settled.order,
+        payment: settled.payment,
+        resourceTitle: settled.resourceTitle,
+      });
+    }
 
     const enrichedOrder = await this.buildEnrichedOrderDto(settled.order);
     return {
@@ -1278,6 +1297,14 @@ export class CommerceService {
       }),
     );
 
+    if (outcome.newlySettled && outcome.settledOrder && outcome.settledPayment) {
+      await this.emitPaymentCompletedNotification({
+        order: outcome.settledOrder,
+        payment: outcome.settledPayment,
+        resourceTitle: outcome.resourceTitle ?? null,
+      });
+    }
+
     return {
       ack: { ResultCode: 0, ResultDesc: 'Accepted' },
       result: {
@@ -1327,6 +1354,14 @@ export class CommerceService {
         workerId,
       }),
     );
+
+    if (outcome.newlySettled && outcome.settledOrder && outcome.settledPayment) {
+      await this.emitPaymentCompletedNotification({
+        order: outcome.settledOrder,
+        payment: outcome.settledPayment,
+        resourceTitle: outcome.resourceTitle ?? null,
+      });
+    }
 
     return {
       paymentId: lookup.id,
@@ -1570,8 +1605,18 @@ export class CommerceService {
           payment: updatedPayment,
           order: finalOrder,
           entitlementsGranted: 0,
+          newlySettled: false as const,
+          resourceTitle: null as string | null,
         };
       });
+
+      if (resolved.newlySettled) {
+        await this.emitPaymentCompletedNotification({
+          order: resolved.order,
+          payment: resolved.payment,
+          resourceTitle: resolved.resourceTitle,
+        });
+      }
 
       const enrichedOrder = await this.buildEnrichedOrderDto(resolved.order);
       return {
@@ -1667,7 +1712,14 @@ export class CommerceService {
       callbackHint?: NormalizedMpesaCallback;
       workerId?: string;
     },
-  ): Promise<{ status: string; entitlementsGranted: number }> {
+  ): Promise<{
+    status: string;
+    entitlementsGranted: number;
+    newlySettled: boolean;
+    settledOrder?: typeof orders.$inferSelect;
+    settledPayment?: typeof payments.$inferSelect;
+    resourceTitle?: string | null;
+  }> {
     // 1. Lock order FIRST (`W1-AC-07`)
     const [lockedOrder] = await tx
       .select()
@@ -1685,7 +1737,7 @@ export class CommerceService {
       .limit(1);
 
     if (!lockedOrder || !lockedPayment) {
-      return { status: 'UNKNOWN', entitlementsGranted: 0 };
+      return { status: 'UNKNOWN', entitlementsGranted: 0, newlySettled: false };
     }
 
     // Idempotency if already settled or terminal
@@ -1695,7 +1747,7 @@ export class CommerceService {
       lockedPayment.status === 'CANCELLED' ||
       lockedPayment.status === 'RECONCILIATION_REQUIRED'
     ) {
-      return { status: lockedPayment.status, entitlementsGranted: 0 };
+      return { status: lockedPayment.status, entitlementsGranted: 0, newlySettled: false };
     }
 
     const now = new Date();
@@ -1751,7 +1803,7 @@ export class CommerceService {
             updatedAt: now,
           })
           .where(eq(payments.id, lockedPayment.id));
-        return { status: 'RECONCILIATION_REQUIRED', entitlementsGranted: 0 };
+        return { status: 'RECONCILIATION_REQUIRED', entitlementsGranted: 0, newlySettled: false };
       }
 
       // W1-AC-07: Sibling race protection — if another payment attempt ALREADY completed this order,
@@ -1770,7 +1822,7 @@ export class CommerceService {
             updatedAt: now,
           })
           .where(eq(payments.id, lockedPayment.id));
-        return { status: 'RECONCILIATION_REQUIRED', entitlementsGranted: 0 };
+        return { status: 'RECONCILIATION_REQUIRED', entitlementsGranted: 0, newlySettled: false };
       }
 
       // Note (`W1-AC-04`, `W1-AC-07`): Daraja `stkpushquery` does NOT return `MpesaReceiptNumber`.
@@ -1793,6 +1845,10 @@ export class CommerceService {
       return {
         status: 'COMPLETED',
         entitlementsGranted: settled.entitlementsGranted,
+        newlySettled: settled.newlySettled,
+        settledOrder: settled.order,
+        settledPayment: settled.payment,
+        resourceTitle: settled.resourceTitle,
       };
     }
 
@@ -1850,7 +1906,7 @@ export class CommerceService {
         }
       }
 
-      return { status: terminalStatus, entitlementsGranted: 0 };
+      return { status: terminalStatus, entitlementsGranted: 0, newlySettled: false };
     }
 
     // Retryable inconclusive / transport error (`W1-AC-05`, `W1-AC-06`)
@@ -1870,7 +1926,7 @@ export class CommerceService {
         })
         .where(eq(payments.id, lockedPayment.id));
 
-      return { status: 'RECONCILIATION_REQUIRED', entitlementsGranted: 0 };
+      return { status: 'RECONCILIATION_REQUIRED', entitlementsGranted: 0, newlySettled: false };
     }
 
     await tx
@@ -1886,7 +1942,7 @@ export class CommerceService {
       })
       .where(eq(payments.id, lockedPayment.id));
 
-    return { status: 'PROCESSING', entitlementsGranted: 0 };
+    return { status: 'PROCESSING', entitlementsGranted: 0, newlySettled: false };
   }
 
   /**
@@ -1910,6 +1966,8 @@ export class CommerceService {
     payment: typeof payments.$inferSelect;
     order: typeof orders.$inferSelect;
     entitlementsGranted: number;
+    newlySettled: true;
+    resourceTitle: string | null;
   }> {
     const now = opts.verifiedAt ?? new Date();
 
@@ -1945,14 +2003,24 @@ export class CommerceService {
       .select({
         item: orderItems,
         product: products,
+        resourceTitle: resources.title,
       })
       .from(orderItems)
       .innerJoin(products, eq(orderItems.productId, products.id))
+      .leftJoin(resources, eq(products.resourceId, resources.id))
       .where(eq(orderItems.orderId, lockedOrder.id));
 
     let entitlementsGranted = 0;
+    let primaryResourceTitle: string | null = null;
 
-    for (const { product } of items) {
+    for (const { product, resourceTitle } of items) {
+      if (!primaryResourceTitle) {
+        const candidateTitle = resourceTitle?.trim() || product.name?.trim() || null;
+        if (candidateTitle) {
+          primaryResourceTitle = candidateTitle;
+        }
+      }
+
       if (product.productType === 'RESOURCE' && product.resourceId) {
         // Retire any remaining expired ACTIVE non-revoked entitlements before replacement grant
         await tx
@@ -1996,7 +2064,67 @@ export class CommerceService {
       payment: updatedPayment,
       order: updatedOrder,
       entitlementsGranted,
+      newlySettled: true,
+      resourceTitle: primaryResourceTitle,
     };
+  }
+
+  private formatKesAmount(amountMinor: bigint): string {
+    const abs = amountMinor < 0n ? -amountMinor : amountMinor;
+    const whole = abs / 100n;
+    const cents = abs % 100n;
+    const prefix = amountMinor < 0n ? '-' : '';
+    return cents === 0n
+      ? `${prefix}KES ${whole.toString()}`
+      : `${prefix}KES ${whole.toString()}.${cents.toString().padStart(2, '0')}`;
+  }
+
+  private async emitPaymentCompletedNotification(params: {
+    order: typeof orders.$inferSelect;
+    payment: typeof payments.$inferSelect;
+    resourceTitle?: string | null;
+  }): Promise<void> {
+    try {
+      const formattedAmount = this.formatKesAmount(params.order.totalMinor);
+      const cleanTitle = params.resourceTitle?.trim()
+        ? scrubSensitiveString(params.resourceTitle.trim()).slice(0, 140)
+        : null;
+      const receiptSuffix = params.payment.verifiedReceiptNumber
+        ? ` Receipt ${scrubSensitiveString(params.payment.verifiedReceiptNumber)}.`
+        : '';
+      const message = cleanTitle
+        ? `Your ${formattedAmount} payment for "${cleanTitle}" is confirmed and access has been unlocked.${receiptSuffix}`
+        : `Your ${formattedAmount} payment is confirmed and your resource access has been unlocked.${receiptSuffix}`;
+
+      await this.notificationService.dispatch({
+        userId: params.order.userId,
+        category: 'TRANSACTIONAL',
+        notificationType: 'MPESA_PAYMENT_COMPLETED',
+        priority: 'HIGH',
+        channels: ['IN_APP', 'EMAIL'],
+        entityType: 'ORDER',
+        entityId: params.order.id,
+        deduplicationKey: `commerce:order-completed:${params.order.id}`,
+        title: 'Payment confirmed & resource unlocked',
+        message,
+        metadata: {
+          orderId: params.order.id,
+          paymentId: params.payment.id,
+          providerCode: params.payment.providerCode,
+          amountMinor: params.order.totalMinor.toString(),
+          currencyCode: params.order.currencyCode,
+          ...(cleanTitle ? { resourceTitle: cleanTitle } : {}),
+          ...(params.payment.verifiedReceiptNumber
+            ? { verifiedReceiptNumber: params.payment.verifiedReceiptNumber }
+            : {}),
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? scrubSensitiveString(err.message) : 'Unknown error';
+      console.warn(
+        `[CommerceService] Failed to dispatch payment completion notification for order ${params.order.id}: ${msg}`,
+      );
+    }
   }
 
   /**

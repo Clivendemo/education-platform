@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
-import { afterEach } from 'vitest';
+import { afterEach, vi } from 'vitest';
 
 class InMemoryBroadcastChannel {
   private static readonly channels = new Map<string, Set<InMemoryBroadcastChannel>>();
@@ -112,12 +112,15 @@ if (typeof window !== 'undefined') {
 afterEach(() => {
   cleanup();
   InMemoryBroadcastChannel.resetAll();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
   if (typeof document !== 'undefined') {
     document.documentElement.classList.remove('dark');
   }
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.clear();
+      window.sessionStorage.clear();
     } catch {
       // Ignore storage errors
     }

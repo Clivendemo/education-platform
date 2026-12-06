@@ -27,6 +27,7 @@ import {
   DefaultAdminDashboardService,
   type AdminAttentionFlag,
 } from '../../src/services/admin-dashboard.service.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
 interface ExplainPlanNode {
@@ -93,7 +94,7 @@ async function runExplainJson(
   }
 }
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)(
   'Prompt 31: Admin Dashboard PostgreSQL Indexes, EXPLAIN Plans, & 6-Flag Attention Parity',

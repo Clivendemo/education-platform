@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { getDb, closeDatabase } from '../../src/db/index.js';
+import { getDb, closeDatabase, type AppDatabase } from '../../src/db/index.js';
 import { buildApp } from '../../src/app.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
 import {
@@ -19,11 +19,14 @@ import { CommerceService } from '../../src/services/commerce/commerce.service.js
 import { MpesaPaymentProvider } from '../../src/services/commerce/mpesa/mpesa-payment-provider.js';
 import { DarajaClient } from '../../src/services/commerce/mpesa/daraja-client.js';
 import type { DarajaStkQueryResult } from '../../src/services/commerce/mpesa/mpesa.types.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 import { setupCommerceSchema } from '../../src/db/seeds/commerce-setup.js';
 
-describe('Commerce HTTP Route M-Pesa Integration Tests', () => {
-  const db = getDb();
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Commerce HTTP Route M-Pesa Integration Tests', () => {
+  let db: AppDatabase;
   let app: FastifyInstance;
   let testCommerceService: CommerceService;
   let mockDarajaClient: DarajaClient;
@@ -75,6 +78,7 @@ describe('Commerce HTTP Route M-Pesa Integration Tests', () => {
   }
 
   beforeAll(async () => {
+    db = getDb();
     await withDbRetry(() => setupCommerceSchema(db));
 
     mockDarajaClient = {

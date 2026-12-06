@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { getDb, closeDatabase } from '../../src/db/index.js';
+import { getDb, closeDatabase, type AppDatabase } from '../../src/db/index.js';
 import {
   products,
   offers,
@@ -19,11 +19,14 @@ import {
   UnauthorizedCommerceAccessError,
   PaymentAmountMismatchError,
 } from '../../src/services/commerce/commerce.interface.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 import { setupCommerceSchema } from '../../src/db/seeds/commerce-setup.js';
 
-describe('Commerce Service Unit & Functional Tests', () => {
-  const db = getDb();
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Commerce Service Unit & Functional Tests', () => {
+  let db: AppDatabase;
   let commerceService: CommerceService;
   let testCountryId: string;
   let testResourceTypeId: string;
@@ -68,6 +71,7 @@ describe('Commerce Service Unit & Functional Tests', () => {
   }
 
   beforeAll(async () => {
+    db = getDb();
     await withDbRetry(() => setupCommerceSchema(db));
     commerceService = new CommerceService({
       db,

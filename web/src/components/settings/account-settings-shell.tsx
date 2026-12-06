@@ -8,6 +8,7 @@ import { NotificationPreferencesForm } from '@/components/settings/notification-
 import { Button } from '@/components/ui/button';
 import { browserApiClient, type BrowserApiClient } from '@/lib/api/browser-client';
 import { useAuth } from '@/lib/auth/auth-context';
+import { getAccountRoleDisplay } from '@/lib/auth/role-display';
 import { formatLearnerDate } from '@/lib/learner/learner-commerce';
 
 export interface AccountSettingsShellProps {
@@ -72,8 +73,7 @@ export function AccountSettingsShell({
   const displayName = user.displayName?.trim();
   const phone = user.phone?.trim();
   const status = user.status?.trim();
-  const primaryRoleLabel =
-    roles.length > 0 ? roles[0].replace(/_/g, ' ') : 'Educator';
+  const roleDisplay = getAccountRoleDisplay(roles);
   const createdAtLabel = user.createdAt ? formatLearnerDate(user.createdAt) : null;
 
   return (
@@ -188,13 +188,13 @@ export function AccountSettingsShell({
 
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-4 space-y-1">
             <dt className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Primary Role
+              Account Role
             </dt>
             <dd
               data-testid="settings-account-role"
-              className="text-sm font-semibold capitalize text-[var(--text-primary)]"
+              className="text-sm font-semibold text-[var(--text-primary)]"
             >
-              {primaryRoleLabel}
+              {roleDisplay.summaryLabel}
             </dd>
           </div>
 

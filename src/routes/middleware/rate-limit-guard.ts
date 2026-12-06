@@ -13,6 +13,15 @@ import {
   type Tier1PolicySpec,
 } from '../../services/rate-limit.service.js';
 import { extractRequestCookies, isMpesaWebhookPath } from './csrf-guard.js';
+import { scrubSensitiveString, truncateUtf8Safe } from '../../utils/log-redactor.js';
+
+const EMAIL_IN_LOG_REGEX = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+
+function sanitizeRateLimitErrorDescription(rawMessage: string): string {
+  const scrubbed = scrubSensitiveString(rawMessage || 'Rate-limit store unavailable');
+  const withoutEmails = scrubbed.replace(EMAIL_IN_LOG_REGEX, '[REDACTED_EMAIL]');
+  return truncateUtf8Safe(withoutEmails, 256);
+}
 
 export const DEFAULT_GLOBAL_BODY_LIMIT_BYTES = 1_048_576; // 1 MiB
 const VALID_IDEMPOTENCY_KEY_REGEX = /^[\x21-\x7E]{1,128}$/;
@@ -1149,8 +1158,23 @@ export function registerRateLimitGuard(
         setRateLimitHeaders(reply, minCapTokens, remTokens, tier2Config.admissionTtlSecs);
       } catch (err) {
         if (err instanceof RateLimitStoreUnavailableError) {
+          const logPayload = {
+            rateLimitUnavailable: {
+              reason: err.reason,
+              isAmbiguousCommit: err.isAmbiguousCommit,
+              failureMode: tier2Config.failureMode.kind,
+              route: routeOptions.url,
+              method: request.method,
+              description: sanitizeRateLimitErrorDescription(err.message),
+            },
+          };
+
           // Ambiguous COMMIT acknowledgement ALWAYS fails closed across all categories!
           if (err.isAmbiguousCommit || tier2Config.failureMode.kind === 'FAIL_CLOSED') {
+            request.log?.error?.(
+              logPayload,
+              'Rate-limit store unavailable on fail-closed route; returning 503',
+            );
             reply.header('Retry-After', '2');
             return reply.status(503).send({
               error: {
@@ -1160,6 +1184,11 @@ export function registerRateLimitGuard(
               },
             });
           }
+
+          request.log?.warn?.(
+            logPayload,
+            'Rate-limit store unavailable on degraded-eligible route; using Tier 1 fallback',
+          );
 
           // Degraded 50%-capacity Tier 1 fallback for eligible non-financial/non-auth learner mutations
           const degSpec = tier2Config.failureMode.degradedSpec;

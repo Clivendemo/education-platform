@@ -5,32 +5,83 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getServerEnv } from '@/config/server-env';
 import { DiscoveryShell } from '@/components/discovery/discovery-shell';
+import { publicEnv } from '@/config/public-env';
+import { normalizeToCanonicalOriginUrl } from '@/lib/seo/site-origin';
 import type { DiscoveryResponse } from '@/lib/api/types';
 
 export const dynamic = 'force-dynamic';
 
+function hasNonEmptyQueryParams(
+  query: Record<string, string | string[] | undefined>,
+): boolean {
+  return Object.values(query).some((value) => {
+    if (Array.isArray(value)) {
+      return value.some((item) => typeof item === 'string' && item.trim().length > 0);
+    }
+    return typeof value === 'string' && value.trim().length > 0;
+  });
+}
+
 export async function generateMetadata({
+  params,
   searchParams,
 }: {
+  params: Promise<{ country: string }>;
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }): Promise<Metadata> {
+  const { country } = await params;
+  if (country.toLowerCase().trim() !== 'ke') {
+    return {
+      title: 'Resources Not Available',
+      robots: {
+        index: false,
+        follow: false,
+      },
+    };
+  }
+
   const resolved = await searchParams;
   const q = typeof resolved.q === 'string' ? resolved.q.trim() : '';
   const pillar = typeof resolved.pillar === 'string' ? resolved.pillar.trim() : '';
+  const hasQuery = hasNonEmptyQueryParams(resolved);
+  const canonicalUrl = normalizeToCanonicalOriginUrl('/ke/resources', '/ke/resources');
 
   const title = q
     ? `Search: "${q}" | Resources | ElimuPin Kenya`
     : pillar
       ? `${pillar.replace(/_/g, ' ')} | Resources | ElimuPin Kenya`
       : 'Public Resource Discovery & CBC Search | ElimuPin Kenya';
+  const description =
+    'Search and browse quality-assured educational resources, past examinations, schemes of work and CBC materials across Kenya.';
 
   return {
     title,
-    description:
-      'Search and browse quality-assured educational resources, past examinations, schemes of work and CBC materials across Kenya.',
+    description,
     alternates: {
-      canonical: '/ke/resources',
+      canonical: canonicalUrl,
     },
+    openGraph: {
+      title,
+      description,
+      url: canonicalUrl,
+      type: 'website',
+      siteName: publicEnv.NEXT_PUBLIC_APP_NAME,
+      locale: 'en_KE',
+    },
+    twitter: {
+      card: 'summary',
+      title,
+      description,
+    },
+    robots: hasQuery
+      ? {
+          index: false,
+          follow: true,
+        }
+      : {
+          index: true,
+          follow: true,
+        },
   };
 }
 
@@ -42,11 +93,16 @@ interface CountryResourcesPageProps {
 async function fetchDiscoveryData(
   searchQuery: string,
   queryString: string,
-): Promise<DiscoveryResponse> {
+): Promise<{ discoveryData: DiscoveryResponse; hasError: boolean }> {
   const { FASTIFY_INTERNAL_URL } = getServerEnv();
   const endpoint = searchQuery.trim().length > 0
     ? `${FASTIFY_INTERNAL_URL}/api/v1/search/resources?${queryString}`
     : `${FASTIFY_INTERNAL_URL}/api/v1/catalogue/resources?${queryString}`;
+
+  const emptyResponse: DiscoveryResponse = {
+    data: [],
+    meta: { page: 1, pageSize: 20, total: 0, hasMore: false },
+  };
 
   try {
     const res = await fetch(endpoint, {
@@ -60,20 +116,30 @@ async function fetchDiscoveryData(
 
     if (!res.ok) {
       return {
-        data: [],
-        meta: { page: 1, pageSize: 20, total: 0, hasMore: false },
+        discoveryData: emptyResponse,
+        hasError: true,
       };
     }
 
     const json = await res.json();
+    if (!json || typeof json !== 'object') {
+      return {
+        discoveryData: emptyResponse,
+        hasError: true,
+      };
+    }
+
     return {
-      data: Array.isArray(json.data) ? json.data : [],
-      meta: json.meta || { page: 1, pageSize: 20, total: 0, hasMore: false },
+      discoveryData: {
+        data: Array.isArray(json.data) ? json.data : [],
+        meta: json.meta || emptyResponse.meta,
+      },
+      hasError: false,
     };
   } catch {
     return {
-      data: [],
-      meta: { page: 1, pageSize: 20, total: 0, hasMore: false },
+      discoveryData: emptyResponse,
+      hasError: true,
     };
   }
 }
@@ -114,7 +180,10 @@ export default async function CountryResourcesPage({
       ? Math.max(1, parseInt(resolvedQuery.page, 10))
       : 1;
 
-  const discoveryData = await fetchDiscoveryData(searchQuery, urlParams.toString());
+  const { discoveryData, hasError } = await fetchDiscoveryData(
+    searchQuery,
+    urlParams.toString(),
+  );
 
   return (
     <div className="mx-auto w-full max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8">
@@ -125,6 +194,7 @@ export default async function CountryResourcesPage({
         pillar={pillar}
         quality={quality}
         page={pageNumber}
+        hasError={hasError}
       />
     </div>
   );

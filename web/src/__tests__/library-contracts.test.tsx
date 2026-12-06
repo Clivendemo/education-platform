@@ -5,17 +5,36 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-const mockPush = vi.fn();
-const mockReplace = vi.fn();
+const { mockPush, mockReplace, mockRedirect, mockGetServerAuthenticatedUser } =
+  vi.hoisted(() => ({
+    mockPush: vi.fn(),
+    mockReplace: vi.fn(),
+    mockRedirect: vi.fn((url: string) => {
+      throw new Error(`NEXT_REDIRECT:${url}`);
+    }),
+    mockGetServerAuthenticatedUser: vi.fn(),
+  }));
 let mockSearchParamsValue = new URLSearchParams('');
 
+vi.mock('server-only', () => ({}));
+vi.mock('next/headers', () => ({
+  cookies: vi.fn(async () => ({
+    get: vi.fn(),
+    getAll: vi.fn(() => []),
+  })),
+}));
+vi.mock('@/lib/auth/server-auth', () => ({
+  getServerAuthenticatedUser: mockGetServerAuthenticatedUser,
+}));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
     push: mockPush,
     replace: mockReplace,
     refresh: vi.fn(),
   }),
+  usePathname: () => '/dashboard/library',
   useSearchParams: () => mockSearchParamsValue,
+  redirect: mockRedirect,
 }));
 
 import { BrowserApiClient } from '@/lib/api/browser-client';
@@ -484,23 +503,46 @@ describe('Phase 6 Stage 3: Teacher Library, Navigation & API Contracts', () => {
       });
     });
 
-    it('steps back to page N-1 when removing the final item on page N > 1', async () => {
-      mockSearchParamsValue = new URLSearchParams('page=2');
-      const requestEnvelopeMock = vi.fn().mockImplementation(async (path: string) => {
-        if (path.includes('page=2')) {
-          return {
-            data: [makeSavedItem(21)],
-            pagination: { page: 2, pageSize: 20, total: 21, hasMore: false },
-          };
-        }
+    it('refetches current filtered page after bookmark removal, shifts subsequent items, and clamps only when page exceeds new maximum', async () => {
+      mockSearchParamsValue = new URLSearchParams('q=CBC&page=2');
+      let serverItems = Array.from({ length: 22 }, (_, i) => makeSavedItem(i + 1));
+
+      const requestEnvelopeMock = vi.fn().mockImplementation(async (apiPath: string) => {
+        const qs = new URLSearchParams(apiPath.split('?')[1] || '');
+        const page = Number(qs.get('page') || '1');
+        const pageSize = Number(qs.get('pageSize') || '20');
+        const q = (qs.get('q') || '').trim().toLowerCase();
+
+        const filtered = q
+          ? serverItems.filter((item) => item.title.toLowerCase().includes(q))
+          : serverItems;
+        const offset = (page - 1) * pageSize;
+        const slice = filtered.slice(offset, offset + pageSize);
+
         return {
-          data: Array.from({ length: 20 }, (_, i) => makeSavedItem(i + 1)),
-          pagination: { page: 1, pageSize: 20, total: 20, hasMore: false },
+          data: slice,
+          pagination: {
+            page,
+            pageSize,
+            total: filtered.length,
+            hasMore: offset + slice.length < filtered.length,
+          },
+          facets: {
+            totalSaved: serverItems.length,
+            pillars: [{ value: 'LESSON_PLANS', label: 'Lesson Plans' }],
+            subjects: [{ value: 'sub-math', label: 'Mathematics' }],
+            grades: [{ value: 'g-10', label: 'Grade 10' }],
+          },
         };
       });
-      const requestMock = vi.fn().mockResolvedValue({
-        removed: true,
-        resourceVersionId: 'pv-version-21',
+
+      const requestMock = vi.fn().mockImplementation(async (apiPath: string, opts?: any) => {
+        if (opts?.method === 'DELETE') {
+          const versionId = apiPath.split('/').pop()!;
+          serverItems = serverItems.filter((item) => item.publishedVersion?.id !== versionId);
+          return { removed: true, resourceVersionId: versionId };
+        }
+        return {};
       });
 
       const mockApiClient = {
@@ -511,7 +553,7 @@ describe('Phase 6 Stage 3: Teacher Library, Navigation & API Contracts', () => {
       render(
         <AuthProvider
           apiClient={mockApiClient}
-          initialUser={makeUser(['pv-version-21'])}
+          initialUser={makeUser(serverItems.map((item) => item.publishedVersion!.id))}
           skipInitialFetch
         >
           <TeacherLibraryShell apiClient={mockApiClient} />
@@ -520,25 +562,60 @@ describe('Phase 6 Stage 3: Teacher Library, Navigation & API Contracts', () => {
 
       await waitFor(() => {
         expect(screen.getByText('Grade 10 CBC Resource 21')).toBeInTheDocument();
+        expect(screen.getByText('Grade 10 CBC Resource 22')).toBeInTheDocument();
+        expect(screen.getByTestId('library-page-indicator')).toHaveTextContent('Page 2 of 2');
       });
 
-      await userEvent.click(screen.getByTestId('remove-from-library-button'));
+      // Removing item 21 refetches current filtered page 2; item 22 remains/shifts cleanly on page 2 without stepping back
+      const removeButtons = screen.getAllByTestId('remove-from-library-button');
+      await userEvent.click(removeButtons[0]);
 
       await waitFor(() => {
         expect(requestMock).toHaveBeenCalledWith('/library/resources/pv-version-21', {
           method: 'DELETE',
         });
-        expect(mockReplace).toHaveBeenCalledWith('/dashboard/library');
+        expect(requestEnvelopeMock).toHaveBeenCalledWith(
+          '/library/resources?page=2&pageSize=20&q=CBC',
+          expect.any(Object),
+        );
+        expect(screen.queryByText('Grade 10 CBC Resource 21')).not.toBeInTheDocument();
+        expect(screen.getByText('Grade 10 CBC Resource 22')).toBeInTheDocument();
+      });
+      expect(mockReplace).not.toHaveBeenCalledWith('/dashboard/library?q=CBC');
+      expect(screen.getByTestId('library-page-indicator')).toHaveTextContent('Page 2 of 2');
+
+      // Removing final item on page 2 drops total to 20 -> clamps to page 1 while preserving q=CBC
+      await userEvent.click(screen.getByTestId('remove-from-library-button'));
+
+      await waitFor(() => {
+        expect(requestMock).toHaveBeenCalledWith('/library/resources/pv-version-22', {
+          method: 'DELETE',
+        });
+        expect(mockReplace).toHaveBeenCalledWith('/dashboard/library?q=CBC');
+        expect(requestEnvelopeMock).toHaveBeenCalledWith(
+          '/library/resources?page=1&pageSize=20&q=CBC',
+          expect.any(Object),
+        );
         expect(screen.getByTestId('library-page-indicator')).toHaveTextContent('Page 1 of 1');
         expect(screen.getByText('Grade 10 CBC Resource 1')).toBeInTheDocument();
       });
+      expect((screen.getByTestId('library-search-input') as HTMLInputElement).value).toBe('CBC');
     });
 
     it('displays empty state after removing the final saved resource on page 1 and preserves item on API error', async () => {
-      const requestEnvelopeMock = vi.fn().mockResolvedValue({
-        data: [makeSavedItem(1)],
-        pagination: { page: 1, pageSize: 20, total: 1, hasMore: false },
-      });
+      let serverItems = [makeSavedItem(1)];
+
+      const requestEnvelopeMock = vi.fn().mockImplementation(async () => ({
+        data: [...serverItems],
+        pagination: { page: 1, pageSize: 20, total: serverItems.length, hasMore: false },
+        facets: {
+          totalSaved: serverItems.length,
+          pillars: serverItems.length > 0 ? [{ value: 'LESSON_PLANS', label: 'Lesson Plans' }] : [],
+          subjects: serverItems.length > 0 ? [{ value: 'sub-math', label: 'Mathematics' }] : [],
+          grades: serverItems.length > 0 ? [{ value: 'g-10', label: 'Grade 10' }] : [],
+        },
+      }));
+
       const requestMock = vi
         .fn()
         .mockRejectedValueOnce(
@@ -548,9 +625,13 @@ describe('Phase 6 Stage 3: Teacher Library, Navigation & API Contracts', () => {
             message: 'Could not remove bookmark',
           }),
         )
-        .mockResolvedValueOnce({
-          removed: true,
-          resourceVersionId: 'pv-version-1',
+        .mockImplementationOnce(async (apiPath: string) => {
+          const versionId = apiPath.split('/').pop()!;
+          serverItems = serverItems.filter((item) => item.publishedVersion?.id !== versionId);
+          return {
+            removed: true,
+            resourceVersionId: versionId,
+          };
         });
 
       const mockApiClient = {
@@ -581,33 +662,43 @@ describe('Phase 6 Stage 3: Teacher Library, Navigation & API Contracts', () => {
       });
       expect(screen.getByText('Grade 10 CBC Resource 1')).toBeInTheDocument();
 
-      // Retry removal succeeds and reveals empty state
+      // Retry removal succeeds -> refetches server state -> reveals genuine empty state
       await userEvent.click(screen.getByTestId('remove-from-library-button'));
       await waitFor(() => {
         expect(screen.getByTestId('library-empty-state')).toBeInTheDocument();
       });
+      expect(screen.getByTestId('library-total-count')).toHaveTextContent('0');
     });
   });
 
   describe('Protected Page & Navigation Parity', () => {
-    it('redirects unauthenticated users from /dashboard/library to /login?next=%2Fdashboard%2Flibrary', async () => {
-      const mockApiClient = {
-        request: vi.fn(),
-        requestEnvelope: vi.fn(),
-      } as unknown as BrowserApiClient;
+    it('redirects unauthenticated users from /dashboard/library to /login?next=%2Fdashboard%2Flibrary and preserves query parameters', async () => {
+      mockGetServerAuthenticatedUser.mockResolvedValueOnce(null);
 
-      render(
-        <AuthProvider apiClient={mockApiClient} initialUser={null} skipInitialFetch>
-          <TeacherLibraryPage />
-        </AuthProvider>,
+      await expect(TeacherLibraryPage()).rejects.toThrow(
+        'NEXT_REDIRECT:/login?next=%2Fdashboard%2Flibrary',
       );
+      expect(mockRedirect).toHaveBeenCalledWith('/login?next=%2Fdashboard%2Flibrary');
 
-      await waitFor(() => {
-        expect(mockReplace).toHaveBeenCalledWith('/login?next=%2Fdashboard%2Flibrary');
-      });
+      mockRedirect.mockClear();
+      mockGetServerAuthenticatedUser.mockResolvedValueOnce(null);
+
+      await expect(
+        TeacherLibraryPage({
+          searchParams: Promise.resolve({ q: 'fractions', page: '2' }),
+        }),
+      ).rejects.toThrow(
+        'NEXT_REDIRECT:/login?next=%2Fdashboard%2Flibrary%3Fq%3Dfractions%26page%3D2',
+      );
+      expect(mockRedirect).toHaveBeenCalledWith(
+        '/login?next=%2Fdashboard%2Flibrary%3Fq%3Dfractions%26page%3D2',
+      );
     });
 
     it('renders TeacherLibraryShell when authenticated user visits /dashboard/library', async () => {
+      const authenticatedUser = makeUser(['pv-version-1']);
+      mockGetServerAuthenticatedUser.mockResolvedValueOnce(authenticatedUser);
+
       const requestEnvelopeMock = vi.fn().mockResolvedValue({
         data: [makeSavedItem(1)],
         pagination: { page: 1, pageSize: 20, total: 1, hasMore: false },
@@ -626,13 +717,14 @@ describe('Phase 6 Stage 3: Teacher Library, Navigation & API Contracts', () => {
         });
 
       try {
+        const pageElement = await TeacherLibraryPage();
         render(
           <AuthProvider
             apiClient={mockApiClient}
-            initialUser={makeUser(['pv-version-1'])}
+            initialUser={authenticatedUser}
             skipInitialFetch
           >
-            <TeacherLibraryPage />
+            {pageElement}
           </AuthProvider>,
         );
 
@@ -640,13 +732,14 @@ describe('Phase 6 Stage 3: Teacher Library, Navigation & API Contracts', () => {
           expect(screen.getByText('Saved Educational Resources')).toBeInTheDocument();
           expect(screen.getByText('Grade 10 CBC Resource 1')).toBeInTheDocument();
         });
+        expect(mockRedirect).not.toHaveBeenCalled();
         expect(mockReplace).not.toHaveBeenCalledWith('/login?next=%2Fdashboard%2Flibrary');
       } finally {
         envelopeSpy.mockRestore();
       }
     });
 
-    it('displays My Library in authenticated UserNav and mobile SiteHeader drawer, and hides it for guests', async () => {
+    it('displays Saved Library in authenticated UserNav and mobile SiteHeader drawer, and hides it for guests', async () => {
       const mockApiClient = { request: vi.fn() } as unknown as BrowserApiClient;
 
       const { rerender } = render(
@@ -663,7 +756,7 @@ describe('Phase 6 Stage 3: Teacher Library, Navigation & API Contracts', () => {
       );
 
       await userEvent.click(screen.getByRole('button', { name: 'Open navigation menu' }));
-      expect(screen.queryByRole('link', { name: 'My Library' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Saved Library' })).not.toBeInTheDocument();
 
       rerender(
         <ThemeProvider>
@@ -678,21 +771,21 @@ describe('Phase 6 Stage 3: Teacher Library, Navigation & API Contracts', () => {
         </ThemeProvider>,
       );
 
-      // Open mobile drawer in authenticated state and verify My Library link
+      // Open mobile drawer in authenticated state and verify Saved Library link
       await userEvent.click(screen.getByRole('button', { name: 'Open navigation menu' }));
-      const mobileLibraryLink = screen.getByRole('link', { name: 'My Library' });
+      const mobileLibraryLink = screen.getByRole('link', { name: 'Saved Library' });
       expect(mobileLibraryLink).toHaveAttribute('href', '/dashboard/library');
       expect(mobileLibraryLink.className).toContain('min-h-11');
 
-      // Desktop UserNav dropdown My Library link
+      // Desktop UserNav dropdown Saved Library link
       await userEvent.click(
         screen.getByRole('button', { name: /Account menu for Wanjiku Kamau/i }),
       );
-      const menuLibraryLink = screen.getByRole('menuitem', { name: 'My Library' });
+      const menuLibraryLink = screen.getByRole('menuitem', { name: 'Saved Library' });
       expect(menuLibraryLink).toHaveAttribute('href', '/dashboard/library');
       expect(menuLibraryLink.className).toContain('min-h-11');
 
-      // Clicking mobile My Library closes drawer
+      // Clicking mobile Saved Library closes drawer
       await userEvent.click(mobileLibraryLink);
       expect(screen.queryByLabelText('Mobile navigation')).not.toBeInTheDocument();
     });

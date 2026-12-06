@@ -2,6 +2,7 @@ import {
   formatKesFromMinor,
   isEntitlementCurrentlyActive,
 } from '@/lib/api/commerce-format';
+import { getAccountRoleDisplay } from '@/lib/auth/role-display';
 import type {
   AuthenticatedUserProfile,
   CatalogueResourceDetailDto,
@@ -35,6 +36,8 @@ export interface SafeAccountSummary {
   readonly displayName: string;
   readonly email: string;
   readonly primaryRoleLabel: string;
+  readonly additionalRoleLabels: readonly string[];
+  readonly roleSummaryLabel: string;
   readonly schoolName: string | null;
   readonly curriculum: string;
   readonly gradeCount: number;
@@ -123,10 +126,7 @@ export function buildSafeAccountSummary(
   resolvedSavedCount?: number | null,
 ): SafeAccountSummary {
   const displayName = user.displayName?.trim() || user.email;
-  const primaryRoleLabel =
-    Array.isArray(user.roles) && user.roles.length > 0
-      ? user.roles[0].replace(/_/g, ' ')
-      : 'Educator';
+  const roleDisplay = getAccountRoleDisplay(user.roles);
   const gradeCount = Array.isArray(user.profileData?.selfDeclaredGrades)
     ? user.profileData.selfDeclaredGrades.length
     : 0;
@@ -144,7 +144,9 @@ export function buildSafeAccountSummary(
   return {
     displayName,
     email: user.email,
-    primaryRoleLabel,
+    primaryRoleLabel: roleDisplay.primaryLabel,
+    additionalRoleLabels: roleDisplay.additionalLabels,
+    roleSummaryLabel: roleDisplay.summaryLabel,
     schoolName: user.school?.name?.trim() || null,
     curriculum: user.profileData?.curriculum || 'CBC',
     gradeCount,

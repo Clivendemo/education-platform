@@ -17,6 +17,11 @@ import {
   type ContributorSubmissionStatus,
 } from '../db/schemas.js';
 import { defaultRbacService, type RbacService } from './rbac.service.js';
+import {
+  defaultNotificationService,
+  type NotificationService,
+} from './notification.service.js';
+import { scrubSensitiveString } from '../utils/log-redactor.js';
 
 export type {
   ContributorStatus,
@@ -215,6 +220,7 @@ export class DefaultContributorService implements ContributorService {
   constructor(
     private readonly db: AppDatabase = defaultDb,
     private readonly rbac: RbacService = defaultRbacService,
+    private readonly notificationService: NotificationService = defaultNotificationService,
   ) {}
 
   /**
@@ -568,19 +574,21 @@ export class DefaultContributorService implements ContributorService {
       throw new ContributorValidationError('Review notes are required when rejecting an application.');
     }
 
-    return await this.db.transaction(async (tx) => {
-      // 1. Fetch application with lock
-      const [appRecord] = await tx
+    const result = await this.db.transaction(async (tx) => {
+      // 1. Fetch application with row lock when supported by the query builder
+      const appQuery = tx
         .select()
         .from(contributorApplications)
-        .where(eq(contributorApplications.id, applicationId))
-        .limit(1);
+        .where(eq(contributorApplications.id, applicationId));
+      const [appRecord] = await (typeof (appQuery as any).for === 'function'
+        ? (appQuery as any).for('update').limit(1)
+        : appQuery.limit(1));
 
       if (!appRecord) {
         throw new ApplicationNotFoundError();
       }
 
-      if (appRecord.status === 'APPROVED' || appRecord.status === 'REJECTED') {
+      if (appRecord.status !== 'SUBMITTED' && appRecord.status !== 'UNDER_REVIEW') {
         throw new ApplicationAlreadyReviewedError();
       }
 
@@ -595,8 +603,17 @@ export class DefaultContributorService implements ContributorService {
             reviewedAt: now,
             reviewedBy: adminUserId,
           })
-          .where(eq(contributorApplications.id, applicationId))
+          .where(
+            and(
+              eq(contributorApplications.id, applicationId),
+              inArray(contributorApplications.status, ['SUBMITTED', 'UNDER_REVIEW']),
+            ),
+          )
           .returning();
+
+        if (!updatedApp) {
+          throw new ApplicationAlreadyReviewedError();
+        }
 
         return { application: this.mapApplication(updatedApp) };
       }
@@ -613,10 +630,31 @@ export class DefaultContributorService implements ContributorService {
         throw new ContributorValidationError('Applicant user record not found.');
       }
 
+      // 3. Atomically transition application before external role assignment
+      const [updatedApp] = await tx
+        .update(contributorApplications)
+        .set({
+          status: 'APPROVED',
+          reviewNotes: trimmedNotes || null,
+          reviewedAt: now,
+          reviewedBy: adminUserId,
+        })
+        .where(
+          and(
+            eq(contributorApplications.id, applicationId),
+            inArray(contributorApplications.status, ['SUBMITTED', 'UNDER_REVIEW']),
+          ),
+        )
+        .returning();
+
+      if (!updatedApp) {
+        throw new ApplicationAlreadyReviewedError();
+      }
+
       const displayName = user.displayName || 'Educational Contributor';
       const profileSlug = await this.generateUniqueSlug(tx as any, displayName);
 
-      // 3. Atomically upsert contributor profile
+      // 4. Atomically upsert contributor profile
       let contributorRecord: Contributor;
       const [existingContributor] = await tx
         .select()
@@ -648,30 +686,76 @@ export class DefaultContributorService implements ContributorService {
         contributorRecord = newC;
       }
 
-      // 4. Assign contributor role idempotently
+      // 5. Assign contributor role idempotently
       await this.rbac.assignRole({
         userId: appRecord.userId,
         roleSlug: 'contributor',
         createdBy: adminUserId,
       });
 
-      // 5. Update application
-      const [updatedApp] = await tx
-        .update(contributorApplications)
-        .set({
-          status: 'APPROVED',
-          reviewNotes: trimmedNotes || null,
-          reviewedAt: now,
-          reviewedBy: adminUserId,
-        })
-        .where(eq(contributorApplications.id, applicationId))
-        .returning();
-
       return {
         application: this.mapApplication(updatedApp),
         contributor: this.mapContributor(contributorRecord),
       };
     });
+
+    await this.emitApplicationReviewedNotification({
+      application: result.application,
+      action,
+      notes: trimmedNotes,
+      contributorDisplayName: result.contributor?.displayName,
+    });
+
+    return result;
+  }
+
+  private async emitApplicationReviewedNotification(params: {
+    application: ContributorApplicationDto;
+    action: 'APPROVE' | 'REJECT';
+    notes?: string;
+    contributorDisplayName?: string;
+  }): Promise<void> {
+    try {
+      const isApproved = params.action === 'APPROVE';
+      const boundedNotes =
+        !isApproved && params.notes
+          ? scrubSensitiveString(params.notes).slice(0, 1000).trim()
+          : '';
+
+      await this.notificationService.dispatch({
+        userId: params.application.userId,
+        category: 'CONTRIBUTOR',
+        notificationType: isApproved
+          ? 'CONTRIBUTOR_APPLICATION_APPROVED'
+          : 'CONTRIBUTOR_APPLICATION_REJECTED',
+        priority: 'NORMAL',
+        channels: ['IN_APP', 'EMAIL'],
+        entityType: 'CONTRIBUTOR_APPLICATION',
+        entityId: params.application.id,
+        deduplicationKey: `contributor:app:${params.application.id}:${params.action}`,
+        title: isApproved
+          ? 'Contributor application approved'
+          : 'Contributor application update',
+        message: isApproved
+          ? 'Congratulations! Your contributor application has been approved. You can now access the contributor workspace and submit educational resources.'
+          : boundedNotes
+            ? `Your contributor application was not approved at this time. Reviewer feedback: ${boundedNotes}`
+            : 'Your contributor application was not approved at this time.',
+        metadata: {
+          applicationId: params.application.id,
+          action: params.action,
+          ...(isApproved && params.contributorDisplayName
+            ? { displayName: params.contributorDisplayName }
+            : {}),
+          ...(!isApproved && boundedNotes ? { reviewNotes: boundedNotes } : {}),
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? scrubSensitiveString(err.message) : 'Unknown error';
+      console.warn(
+        `[ContributorService] Failed to dispatch application review notification for application ${params.application.id}: ${msg}`,
+      );
+    }
   }
 
   // --------------------------------------------------------------------------

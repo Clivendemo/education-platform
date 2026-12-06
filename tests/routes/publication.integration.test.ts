@@ -16,9 +16,12 @@ import { DefaultRbacService } from '../../src/services/rbac.service.js';
 import { seedRolesAndPermissions } from '../../src/db/seeds/roles-permissions.js';
 import { buildApp } from '../../src/app.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Prompt 08: Publication Workflow Integration & Engine Rules', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Prompt 08: Publication Workflow Integration & Engine Rules', () => {
   const publicationService = new DbPublicationService(db);
   const authService = new DefaultAuthService(db);
   const rbacService = new DefaultRbacService(db);

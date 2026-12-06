@@ -9,6 +9,7 @@ import {
   type CalendarOwnershipContext,
   AuthenticatedCalendarSessionConflictError,
   CalendarError,
+  InvalidCalendarIdentifierError,
 } from '../../../services/calendar/calendar.interface.js';
 import {
   AuthService,
@@ -23,6 +24,18 @@ import {
 
 export const CALENDAR_SESSION_COOKIE_NAME = 'calendar_session';
 const CALENDAR_COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60; // 7 days
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function readValidatedAnonymousSessionCookie(request: FastifyRequest): string | undefined {
+  const raw = request.cookies[CALENDAR_SESSION_COOKIE_NAME];
+  if (raw === undefined || raw === '') {
+    return undefined;
+  }
+  if (typeof raw !== 'string' || !UUID_REGEX.test(raw)) {
+    throw new InvalidCalendarIdentifierError('Invalid anonymous calendar session cookie');
+  }
+  return raw;
+}
 
 export interface CalendarRouteOptions {
   calendarService?: CalendarService;
@@ -215,10 +228,8 @@ export const calendarRoutes: FastifyPluginAsync<CalendarRouteOptions> = async (
       }
     }
 
-    // 2. Check anonymous calendar session cookie or header
-    let sessionId =
-      request.cookies[CALENDAR_SESSION_COOKIE_NAME] ||
-      (request.headers['x-calendar-session'] as string | undefined);
+    // 2. Check anonymous calendar session cookie only (never accept header overrides)
+    let sessionId = readValidatedAnonymousSessionCookie(request);
 
     if (!sessionId && autoCreateSession) {
       sessionId = randomUUID();
@@ -286,7 +297,7 @@ export const calendarRoutes: FastifyPluginAsync<CalendarRouteOptions> = async (
       });
     }
     const cal = await calendarService.getOrCreateAnonymousCalendar(sessionId);
-    return reply.status(200).send({ data: { calendar: cal, sessionId } });
+    return reply.status(200).send({ data: { calendar: cal } });
   });
 
   // 5. GET /calendar/session — Retrieve Anonymous Calendar and Events
@@ -387,9 +398,7 @@ export const calendarRoutes: FastifyPluginAsync<CalendarRouteOptions> = async (
     { preHandler: [requireAuth] },
     async (request, reply) => {
       const user = (request as any).user;
-      const sessionId =
-        request.cookies[CALENDAR_SESSION_COOKIE_NAME] ||
-        (request.headers['x-calendar-session'] as string | undefined);
+      const sessionId = readValidatedAnonymousSessionCookie(request);
 
       if (!sessionId) {
         return reply.status(400).send({

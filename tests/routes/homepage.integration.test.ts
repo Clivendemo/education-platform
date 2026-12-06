@@ -34,11 +34,10 @@ import { DefaultHomepageService } from '../../src/services/homepage.service.js';
 import { DefaultHomepageAdminService } from '../../src/services/homepage-admin.service.js';
 import { buildApp } from '../../src/app.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(
-  process.env.DATABASE_TEST_URL || process.env.DATABASE_URL,
-);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)(
   'Prompt 32: Homepage Intelligence Public & Admin HTTP Routes Integration Suite (P1–P2 + A1–A9)',

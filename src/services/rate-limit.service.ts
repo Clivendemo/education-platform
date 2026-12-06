@@ -9,7 +9,7 @@ export const EMPTY_BODY_SHA256_HEX =
   'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 export const DEFAULT_TIER1_MAX_ENTRIES = 10_000;
-export const DEFAULT_ADMISSION_BUDGET_MS = 250;
+export const DEFAULT_ADMISSION_BUDGET_MS = 2_000;
 export const DEFAULT_POOL_WAITING_CIRCUIT_CAP = 4;
 export const DEFAULT_MAX_ACTOR_CONCURRENCY_ENTRIES = 5_000;
 
@@ -794,6 +794,8 @@ export class InMemoryTwoPhaseRateLimitStore implements RateLimitStore {
 export interface PostgresRateLimitStoreOptions {
   pool?: pg.Pool;
   admissionBudgetMs?: number;
+  checkoutTimeoutMs?: number;
+  rollbackTimeoutMs?: number;
   maxWaitingClients?: number;
   reaperIntervalMs?: number;
   nowFn?: () => number;
@@ -828,12 +830,14 @@ function withBoundedPromise<T>(
 
 /**
  * Production PostgreSQL rate-limit store executing two-phase `Tx1` (`consume_rate_limit_buckets`)
- * and `Tx2` (`claim_rate_limit_admission`) within a strict `250ms` deadline, bounded pool checkout
+ * and `Tx2` (`claim_rate_limit_admission`) within a bounded admission deadline, bounded pool checkout
  * with late-callback release, and fail-closed handling of ambiguous `COMMIT` acknowledgements.
  */
 export class PostgresRateLimitStore implements RateLimitStore {
   private readonly explicitPool?: pg.Pool;
   private readonly admissionBudgetMs: number;
+  private readonly checkoutTimeoutMs: number;
+  private readonly rollbackTimeoutMs: number;
   private readonly maxWaitingClients: number;
   private readonly reaperIntervalMs: number;
   private readonly nowFn: () => number;
@@ -842,6 +846,14 @@ export class PostgresRateLimitStore implements RateLimitStore {
   constructor(options: PostgresRateLimitStoreOptions = {}) {
     this.explicitPool = options.pool;
     this.admissionBudgetMs = options.admissionBudgetMs ?? DEFAULT_ADMISSION_BUDGET_MS;
+    this.checkoutTimeoutMs =
+      options.checkoutTimeoutMs ??
+      Math.min(1_100, Math.max(150, Math.floor(this.admissionBudgetMs * 0.55)));
+    this.rollbackTimeoutMs =
+      options.rollbackTimeoutMs ??
+      (this.admissionBudgetMs >= 500
+        ? Math.min(1_000, Math.floor(this.admissionBudgetMs * 0.5))
+        : 100);
     this.maxWaitingClients = options.maxWaitingClients ?? DEFAULT_POOL_WAITING_CIRCUIT_CAP;
     this.reaperIntervalMs = options.reaperIntervalMs ?? 60_000;
     this.nowFn = options.nowFn ?? Date.now;
@@ -900,13 +912,17 @@ export class PostgresRateLimitStore implements RateLimitStore {
     );
 
     try {
-      return await withBoundedPromise(rawConnectPromise, Math.min(remainingMs, 150), () => {
-        timedOut = true;
-        return new RateLimitStoreUnavailableError(
-          'Timed out checking out PostgreSQL client for rate limiting',
-          'POOL_CHECKOUT_TIMEOUT',
-        );
-      });
+      return await withBoundedPromise(
+        rawConnectPromise,
+        Math.min(remainingMs, this.checkoutTimeoutMs),
+        () => {
+          timedOut = true;
+          return new RateLimitStoreUnavailableError(
+            'Timed out checking out PostgreSQL client for rate limiting',
+            'POOL_CHECKOUT_TIMEOUT',
+          );
+        },
+      );
     } catch (err) {
       if (err instanceof RateLimitStoreUnavailableError) {
         throw err;
@@ -922,7 +938,7 @@ export class PostgresRateLimitStore implements RateLimitStore {
     try {
       await withBoundedPromise(
         client.query('ROLLBACK'),
-        100,
+        this.rollbackTimeoutMs,
         () => new Error('ROLLBACK_TIMEOUT'),
       );
       client.release();
@@ -943,14 +959,22 @@ export class PostgresRateLimitStore implements RateLimitStore {
     let released = false;
 
     try {
-      const preQueryBudgetMs = Math.max(40, Math.min(180, deadlineAt - this.nowFn()));
-      const lockTimeoutMs = Math.max(25, Math.min(120, preQueryBudgetMs - 10));
+      const remainingAfterCheckoutMs = deadlineAt - this.nowFn();
+      const beginBudgetMs = Math.max(
+        40,
+        Math.min(Math.floor(this.admissionBudgetMs * 0.45), remainingAfterCheckoutMs),
+      );
+      const statementTimeoutMs = Math.max(
+        40,
+        Math.min(Math.floor(this.admissionBudgetMs * 0.6), remainingAfterCheckoutMs),
+      );
+      const lockTimeoutMs = Math.max(25, Math.min(120, statementTimeoutMs - 10));
 
       await withBoundedPromise(
         client.query(
-          `BEGIN; SET LOCAL lock_timeout = '${lockTimeoutMs}ms'; SET LOCAL statement_timeout = '${preQueryBudgetMs}ms';`,
+          `BEGIN; SET LOCAL lock_timeout = '${lockTimeoutMs}ms'; SET LOCAL statement_timeout = '${statementTimeoutMs}ms';`,
         ),
-        preQueryBudgetMs,
+        beginBudgetMs,
         () =>
           new RateLimitStoreUnavailableError(
             'Timed out initializing Tx1 rate-limit transaction',
@@ -1090,14 +1114,26 @@ export class PostgresRateLimitStore implements RateLimitStore {
   }
 
   async claimAdmission(admissionKey: string, claimToken: string): Promise<Tx2ClaimResult> {
-    const deadlineAt = this.nowFn() + Math.min(this.admissionBudgetMs, 200);
+    const deadlineAt = this.nowFn() + this.admissionBudgetMs;
     const client = await this.checkoutClientBounded(deadlineAt);
     let released = false;
 
     try {
+      const remainingAfterCheckoutMs = deadlineAt - this.nowFn();
+      const beginBudgetMs = Math.max(
+        40,
+        Math.min(Math.floor(this.admissionBudgetMs * 0.45), remainingAfterCheckoutMs),
+      );
+      const statementTimeoutMs = Math.max(
+        150,
+        Math.min(Math.floor(this.admissionBudgetMs * 0.6), remainingAfterCheckoutMs),
+      );
+
       await withBoundedPromise(
-        client.query(`BEGIN; SET LOCAL lock_timeout = '100ms'; SET LOCAL statement_timeout = '150ms';`),
-        120,
+        client.query(
+          `BEGIN; SET LOCAL lock_timeout = '100ms'; SET LOCAL statement_timeout = '${statementTimeoutMs}ms';`,
+        ),
+        beginBudgetMs,
         () =>
           new RateLimitStoreUnavailableError(
             'Timed out initializing Tx2 admission claim',

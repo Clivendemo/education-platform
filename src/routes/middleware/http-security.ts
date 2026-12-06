@@ -23,13 +23,12 @@ const ALLOWED_PREFLIGHT_HEADERS_LOWER = new Set([
   'content-type',
   'x-csrf-token',
   'x-request-id',
-  'x-calendar-session',
   'accept',
   'idempotency-key',
 ]);
 
 const ALLOW_HEADERS_HEADER_VALUE =
-  'Content-Type, X-CSRF-Token, X-Request-ID, X-Calendar-Session, Accept, Idempotency-Key';
+  'Content-Type, X-CSRF-Token, X-Request-ID, Accept, Idempotency-Key';
 
 const ALLOW_METHODS_HEADER_VALUE = 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS';
 

@@ -28,9 +28,10 @@ import { DefaultRecommendationService } from '../../src/services/recommendations
 import { RecommendationCacheService } from '../../src/services/recommendations/recommendation-cache.service.js';
 import { computeNearestRankPercentile } from '../../src/services/recommendations/recommendation-scoring.service.js';
 import { buildTestApp } from '../helpers/build-test-app.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)(
   'Prompt 30: Recommendations HTTP Routes, Privacy, RBAC, Audit & SLA Integration Tests',

@@ -144,6 +144,7 @@ describe('DownloadService Unit Tests', () => {
       const versionChain = {
         from: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
+        orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockResolvedValue([]),
       };
 
@@ -176,6 +177,7 @@ describe('DownloadService Unit Tests', () => {
       const versionChain = {
         from: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
+        orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockResolvedValue([
           {
             id: validVersionId,
@@ -219,6 +221,7 @@ describe('DownloadService Unit Tests', () => {
       const versionChain = {
         from: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
+        orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockResolvedValue([
           {
             id: validVersionId,
@@ -264,6 +267,7 @@ describe('DownloadService Unit Tests', () => {
       const versionChain = {
         from: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
+        orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockResolvedValue([
           {
             id: validVersionId,
@@ -318,6 +322,7 @@ describe('DownloadService Unit Tests', () => {
       const versionChain = {
         from: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
+        orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockResolvedValue([
           {
             id: validVersionId,
@@ -376,6 +381,7 @@ describe('DownloadService Unit Tests', () => {
       const versionChain = {
         from: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
+        orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockResolvedValue([
           {
             id: validVersionId,
@@ -571,6 +577,7 @@ describe('DownloadService Unit Tests', () => {
       const versionChain = {
         from: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
+        orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockResolvedValue([
           {
             id: validVersionId,
@@ -672,6 +679,7 @@ describe('DownloadService Unit Tests', () => {
       const versionChain = {
         from: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
+        orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockResolvedValue([]),
       };
 
@@ -712,6 +720,7 @@ describe('DownloadService Unit Tests', () => {
       const versionChain = {
         from: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
+        orderBy: vi.fn().mockReturnThis(),
         limit: vi.fn().mockResolvedValue([
           {
             id: validVersionId,

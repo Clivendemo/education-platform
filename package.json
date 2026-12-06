@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "tsx scripts/dev-runner.ts",
-    "dev:backend": "PORT=3001 tsx watch src/server.ts",
-    "dev:frontend": "cd web && FASTIFY_INTERNAL_URL=http://127.0.0.1:3001 PORT=3000 next dev --port 3000",
+    "dev:backend": "node scripts/run-script.mjs dev:backend",
+    "dev:frontend": "node scripts/run-script.mjs dev:frontend",
     "build": "tsc -p tsconfig.build.json",
-    "start": "PORT=3000 node dist/server.js",
+    "start": "node scripts/run-script.mjs start",
     "test": "vitest run --fileParallelism=false --maxWorkers=1",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",

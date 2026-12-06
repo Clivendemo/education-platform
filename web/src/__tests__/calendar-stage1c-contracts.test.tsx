@@ -240,13 +240,12 @@ function createMockCalendarApiClient(overrides?: Partial<BrowserApiClient>): Bro
   client.getPersonalCalendar = vi.fn(async () => sampleCombinedView);
   client.getAnonymousCalendarSession = vi.fn(async () => sampleCombinedView);
   client.initAnonymousCalendarSession = vi.fn(async () => ({
-    sessionId: 'anon-sess-1',
     calendar: {
       ...samplePersonalCalendarContainer,
       id: 'cal-anon-1',
       calendarScope: 'ANONYMOUS_SESSION' as const,
       userId: null,
-      sessionId: 'anon-sess-1',
+      sessionId: null,
       expiresAt: '2027-02-01T00:00:00.000Z',
     },
   }));
@@ -1005,5 +1004,311 @@ describe('ElimuPin Stage 1C — Personal Calendar UI & Routing Contracts', () =>
       expect(source).not.toContain('sessionStorage');
       expect(source).not.toContain('document.cookie');
     }
+  });
+
+  it('WP3-2: transitions anonymous calendar shell into sessionExpired recovery on 410 during create, edit, and delete mutations without generic error notices', async () => {
+    const expiredErr = () =>
+      new ApiClientError({
+        message: 'The anonymous calendar session has expired',
+        status: 410,
+        code: 'CALENDAR_SESSION_EXPIRED',
+      });
+
+    // 1. Create event -> 410
+    const createClient = createMockCalendarApiClient({
+      createAnonymousCalendarEvent: vi.fn(async () => {
+        throw expiredErr();
+      }),
+    });
+    const { unmount: unmountCreate } = render(
+      <PersonalCalendarShell
+        mode="anonymous"
+        country="ke"
+        apiClient={createClient}
+        initialNowIso="2027-01-15T10:00:00.000Z"
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('personal-calendar-agenda')).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Add Personal Event' }));
+    const createDialog = screen.getByRole('dialog');
+    await userEvent.type(within(createDialog).getByLabelText(/Event title/i), 'Expired Create');
+    await userEvent.click(within(createDialog).getByRole('button', { name: 'Create Event' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Guest planning session expired')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText('Could not save event')).not.toBeInTheDocument();
+    expect(createClient.clearAnonymousCalendarSession).toHaveBeenCalledTimes(1);
+    unmountCreate();
+
+    // 2. Edit event -> 410
+    const editClient = createMockCalendarApiClient({
+      updateAnonymousCalendarEvent: vi.fn(async () => {
+        throw expiredErr();
+      }),
+    });
+    const { unmount: unmountEdit } = render(
+      <PersonalCalendarShell
+        mode="anonymous"
+        country="ke"
+        apiClient={editClient}
+        initialNowIso="2027-01-15T10:00:00.000Z"
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('personal-calendar-agenda')).toBeInTheDocument();
+    });
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Edit Grade 8 Schemes Deadline' }),
+    );
+    const editDialog = screen.getByRole('dialog');
+    await userEvent.click(within(editDialog).getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Guest planning session expired')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText('Could not save event')).not.toBeInTheDocument();
+    expect(editClient.clearAnonymousCalendarSession).toHaveBeenCalledTimes(1);
+    unmountEdit();
+
+    // 3. Delete event -> 410
+    const deleteClient = createMockCalendarApiClient({
+      deleteAnonymousCalendarEvent: vi.fn(async () => {
+        throw expiredErr();
+      }),
+    });
+    render(
+      <PersonalCalendarShell
+        mode="anonymous"
+        country="ke"
+        apiClient={deleteClient}
+        initialNowIso="2027-01-15T10:00:00.000Z"
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('personal-calendar-agenda')).toBeInTheDocument();
+    });
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Delete Grade 8 Schemes Deadline' }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Guest planning session expired')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Could not delete event')).not.toBeInTheDocument();
+    expect(screen.queryByText('Delete this personal event?')).not.toBeInTheDocument();
+    expect(deleteClient.clearAnonymousCalendarSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('WP3-3: clears stale cookie before fresh-session init, handles failed initial cleanup with bounded single retry, guards duplicate clicks, and surfaces errors cleanly', async () => {
+    let getCalls = 0;
+    let clearCalls = 0;
+    let initCalls = 0;
+    const client = createMockCalendarApiClient({
+      getAnonymousCalendarSession: vi.fn(async () => {
+        getCalls += 1;
+        if (getCalls === 1) {
+          throw new ApiClientError({
+            message: 'Session expired',
+            status: 410,
+            code: 'CALENDAR_SESSION_EXPIRED',
+          });
+        }
+        return { ...sampleCombinedView, personalEvents: [], events: [sampleOfficialEvent] };
+      }),
+      clearAnonymousCalendarSession: vi.fn(async () => {
+        clearCalls += 1;
+        // 1st call (during initial 410 load) fails; 2nd call (during fresh recovery) fails;
+        // 3rd call (before bounded retry) succeeds
+        if (clearCalls <= 2) {
+          throw new Error('Transient cookie clear failure');
+        }
+        return { success: true };
+      }),
+      initAnonymousCalendarSession: vi.fn(async () => {
+        initCalls += 1;
+        if (initCalls === 1) {
+          throw new ApiClientError({
+            message: 'Still expired',
+            status: 410,
+            code: 'CALENDAR_SESSION_EXPIRED',
+          });
+        }
+        return {
+          calendar: {
+            ...samplePersonalCalendarContainer,
+            id: 'cal-anon-fresh',
+            calendarScope: 'ANONYMOUS_SESSION' as const,
+            userId: null,
+            sessionId: null,
+            expiresAt: '2027-02-01T00:00:00.000Z',
+          },
+        };
+      }),
+    });
+
+    const { unmount } = render(
+      <PersonalCalendarShell
+        mode="anonymous"
+        country="ke"
+        apiClient={client}
+        initialNowIso="2027-01-15T10:00:00.000Z"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Guest planning session expired')).toBeInTheDocument();
+    });
+    expect(client.clearAnonymousCalendarSession).toHaveBeenCalledTimes(1);
+
+    // Rapid double-click must only execute one fresh-session recovery workflow
+    const startBtn = screen.getByRole('button', { name: 'Start New Planning Session' });
+    fireEvent.click(startBtn);
+    fireEvent.click(startBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('personal-calendar-agenda')).toBeInTheDocument();
+    });
+    expect(client.clearAnonymousCalendarSession).toHaveBeenCalledTimes(3);
+    expect(client.initAnonymousCalendarSession).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Calendar unavailable')).not.toBeInTheDocument();
+    unmount();
+
+    // Persistent failure after single bounded retry -> displays meaningful error without looping
+    const hardFailClient = createMockCalendarApiClient({
+      getAnonymousCalendarSession: vi.fn(async () => {
+        throw new ApiClientError({
+          message: 'Session expired',
+          status: 410,
+          code: 'CALENDAR_SESSION_EXPIRED',
+        });
+      }),
+      initAnonymousCalendarSession: vi.fn(async () => {
+        throw new ApiClientError({
+          message: 'Session expired',
+          status: 410,
+          code: 'CALENDAR_SESSION_EXPIRED',
+        });
+      }),
+    });
+
+    render(
+      <PersonalCalendarShell
+        mode="anonymous"
+        country="ke"
+        apiClient={hardFailClient}
+        initialNowIso="2027-01-15T10:00:00.000Z"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Guest planning session expired')).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Start New Planning Session' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Calendar unavailable')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(/previous guest calendar session could not be cleared/i),
+    ).toBeInTheDocument();
+    expect(hardFailClient.initAnonymousCalendarSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('WP3-4: triggers guest-session recovery on export POST/GET CALENDAR_SESSION_EXPIRED while keeping export-link expiry distinct', async () => {
+    // 1. POST /calendar/export returning CALENDAR_SESSION_EXPIRED triggers shell recovery
+    const postExpiredClient = createMockCalendarApiClient({
+      requestCalendarExport: vi.fn(async () => {
+        throw new ApiClientError({
+          message: 'The anonymous calendar session has expired',
+          status: 410,
+          code: 'CALENDAR_SESSION_EXPIRED',
+        });
+      }),
+    });
+    const { unmount: unmountPost } = render(
+      <PersonalCalendarShell
+        mode="anonymous"
+        country="ke"
+        apiClient={postExpiredClient}
+        initialNowIso="2027-01-15T10:00:00.000Z"
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('calendar-export-panel')).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Generate PDF' }));
+    await waitFor(() => {
+      expect(screen.getByText('Guest planning session expired')).toBeInTheDocument();
+    });
+    expect(postExpiredClient.clearAnonymousCalendarSession).toHaveBeenCalledTimes(1);
+    unmountPost();
+
+    // 2. GET /calendar/export/:id distinguishes CALENDAR_EXPORT_EXPIRED (export-link warning) from CALENDAR_SESSION_EXPIRED (guest recovery)
+    let refreshAttempt = 0;
+    const getClient = createMockCalendarApiClient({
+      getCalendarExport: vi.fn(async () => {
+        refreshAttempt += 1;
+        if (refreshAttempt === 1) {
+          throw new ApiClientError({
+            message: 'This calendar export has expired',
+            status: 410,
+            code: 'CALENDAR_EXPORT_EXPIRED',
+          });
+        }
+        throw new ApiClientError({
+          message: 'The anonymous calendar session has expired',
+          status: 410,
+          code: 'CALENDAR_SESSION_EXPIRED',
+        });
+      }),
+    });
+
+    render(
+      <PersonalCalendarShell
+        mode="anonymous"
+        country="ke"
+        apiClient={getClient}
+        initialNowIso="2027-01-15T10:00:00.000Z"
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('calendar-export-panel')).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Generate PDF' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('calendar-export-ready')).toBeInTheDocument();
+    });
+
+    // First Refresh Link -> CALENDAR_EXPORT_EXPIRED -> shows export-link expiry notice, does NOT expire guest session
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh Link' }));
+    await waitFor(() => {
+      expect(screen.getByText('PDF export expired')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText('This PDF export link has expired. Generate a fresh PDF export below.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Guest planning session expired')).not.toBeInTheDocument();
+    expect(getClient.clearAnonymousCalendarSession).not.toHaveBeenCalled();
+
+    // Re-generate PDF, then Refresh Link hits CALENDAR_SESSION_EXPIRED -> triggers guest-session recovery
+    await userEvent.click(screen.getByRole('button', { name: 'Generate PDF' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('calendar-export-ready')).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Refresh Link' }));
+    await waitFor(() => {
+      expect(screen.getByText('Guest planning session expired')).toBeInTheDocument();
+    });
+    expect(getClient.clearAnonymousCalendarSession).toHaveBeenCalledTimes(1);
   });
 });

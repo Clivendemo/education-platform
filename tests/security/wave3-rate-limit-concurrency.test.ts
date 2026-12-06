@@ -25,11 +25,15 @@ import {
 } from '../../src/services/rate-limit.service.js';
 import { CloudflareR2StorageProvider } from '../../src/services/storage/r2-storage-provider.js';
 import {
+  isTestDatabaseAvailable,
+  resolveTestDatabaseUrl,
+} from '../helpers/db-availability.js';
+import {
   enableTestCsrfAutoInject,
   TEST_ALLOWED_ORIGIN,
 } from '../helpers/build-test-app.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe('Wave 3 WP4 — Hybrid Rate Limiting, Two-Phase Single-Winner Admission, HMAC Rotation & Concurrency', () => {
   describe('Correction A (C-01..C-16 & RT-01..RT-05): Fastify-Faithful canonicalizeRequestTarget', () => {
@@ -767,6 +771,252 @@ describe('Wave 3 WP4 — Hybrid Rate Limiting, Two-Phase Single-Winner Admission
         await appDegraded.close();
       }
     });
+
+    it('succeeds with default PostgresRateLimitStore() across simulated ~150ms WAN RTT for both login and calendar export, and preserves healthy connections under ~150ms ROLLBACK while destroying hung connections', async () => {
+      const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      const healthyReleaseSpy = vi.fn();
+
+      // Simulate Neon WAN RTT (~145ms connect/BEGIN/SELECT/COMMIT/ROLLBACK)
+      const wanClient = {
+        query: vi.fn(async (sql: string) => {
+          await delay(45);
+          if (sql.includes('consume_rate_limit_buckets')) {
+            return {
+              rows: [
+                {
+                  allowed: true,
+                  admission_status: 'NEW_UNCLAIMED',
+                  claim_token: null,
+                  limiting_policy_id: null,
+                  retry_after_ms: '0',
+                  min_remaining_mt: '19000',
+                },
+              ],
+            };
+          }
+          if (sql.includes('claim_rate_limit_admission')) {
+            return { rows: [{ claimed: true, claim_status: 'CLAIMED_WINNER' }] };
+          }
+          return { rows: [] };
+        }),
+        release: healthyReleaseSpy,
+      };
+      const wanPool = {
+        waitingCount: 0,
+        connect: vi.fn(async () => {
+          await delay(45);
+          return wanClient;
+        }),
+      };
+
+      // Default store (no overrides) MUST have sufficient budget/timeouts for WAN RTT
+      const defaultWanStore = new PostgresRateLimitStore({ pool: wanPool as any });
+      const rlService = new RateLimitService({
+        tier2Store: defaultWanStore,
+        hmacSecret: 'wan-latency-regression-secret-32bytes!',
+      });
+
+      const appWan = enableTestCsrfAutoInject(
+        buildApp({
+          logger: false,
+          corsAllowedOriginsOverride: [TEST_ALLOWED_ORIGIN],
+          services: {
+            rateLimitService: rlService,
+            authService: {
+              login: vi.fn().mockRejectedValue(
+                Object.assign(new Error('Invalid credentials'), {
+                  statusCode: 401,
+                  code: 'INVALID_CREDENTIALS',
+                }),
+              ),
+              validateSession: vi.fn().mockResolvedValue(null),
+            } as any,
+            calendarService: {
+              exportCalendar: vi.fn().mockResolvedValue({
+                exportId: '55555555-5555-4555-8555-555555555555',
+                calendarId: '66666666-6666-4666-8666-666666666666',
+                exportType: 'PDF',
+                status: 'COMPLETED',
+                downloadUrl: 'https://cdn.example/test.pdf',
+                expiresAt: new Date(Date.now() + 60_000),
+                eventCount: 0,
+              }),
+            } as any,
+          },
+        }),
+      );
+      await appWan.ready();
+
+      try {
+        const loginRes = await appWan.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          payload: { email: 'nonexistent@example.org', password: 'WrongPassword123!' },
+        });
+        expect(loginRes.statusCode).toBe(401);
+
+        const exportRes = await appWan.inject({
+          method: 'POST',
+          url: '/api/v1/calendar/export',
+          payload: { format: 'PDF' },
+        });
+        expect(exportRes.statusCode).toBe(200);
+        expect(healthyReleaseSpy).toHaveBeenCalled();
+        // No release(Error) when commits succeeded
+        expect(healthyReleaseSpy.mock.calls.some((call) => call[0] instanceof Error)).toBe(false);
+      } finally {
+        await appWan.close();
+      }
+
+      // Healthy 150ms ROLLBACK preserves connection (calls release() without Error); hung ROLLBACK destroys it
+      const healthyRollbackRelease = vi.fn();
+      const rollbackOkClient = {
+        query: vi.fn(async (sql: string) => {
+          if (sql === 'ROLLBACK') {
+            await delay(150);
+            return { rows: [] };
+          }
+          if (sql.includes('consume_rate_limit_buckets')) {
+            throw new Error('simulated query failure before commit');
+          }
+          return { rows: [] };
+        }),
+        release: healthyRollbackRelease,
+      };
+      const rollbackOkStore = new PostgresRateLimitStore({
+        pool: { waitingCount: 0, connect: vi.fn().mockResolvedValue(rollbackOkClient) } as any,
+      });
+
+      await expect(
+        rollbackOkStore.consumeAndPrepareAdmission({
+          buckets: [
+            {
+              bucketKey: 'rl:test:wan-rollback',
+              policyId: 'pol_test',
+              capacityMt: 10_000n,
+              refillTokensMt: 10_000n,
+              refillPeriodMs: 60_000n,
+              costMt: 1_000n,
+            },
+          ],
+          admissionKey: 'adm:scope:' + 'c'.repeat(64),
+          claimToken: crypto.randomUUID(),
+          admissionTtlSecs: 300,
+          payloadFingerprint: 'e'.repeat(64),
+        }),
+      ).rejects.toThrow(RateLimitStoreUnavailableError);
+      expect(healthyRollbackRelease).toHaveBeenCalledTimes(1);
+      expect(healthyRollbackRelease).toHaveBeenCalledWith();
+
+      const hungRollbackRelease = vi.fn();
+      const rollbackHungClient = {
+        query: vi.fn(async (sql: string) => {
+          if (sql === 'ROLLBACK') {
+            await delay(250);
+            return { rows: [] };
+          }
+          if (sql.includes('consume_rate_limit_buckets')) {
+            throw new Error('simulated query failure before commit');
+          }
+          return { rows: [] };
+        }),
+        release: hungRollbackRelease,
+      };
+      const rollbackHungStore = new PostgresRateLimitStore({
+        pool: { waitingCount: 0, connect: vi.fn().mockResolvedValue(rollbackHungClient) } as any,
+        rollbackTimeoutMs: 40,
+      });
+
+      await expect(
+        rollbackHungStore.consumeAndPrepareAdmission({
+          buckets: [
+            {
+              bucketKey: 'rl:test:hung-rollback',
+              policyId: 'pol_test',
+              capacityMt: 10_000n,
+              refillTokensMt: 10_000n,
+              refillPeriodMs: 60_000n,
+              costMt: 1_000n,
+            },
+          ],
+          admissionKey: 'adm:scope:' + 'd'.repeat(64),
+          claimToken: crypto.randomUUID(),
+          admissionTtlSecs: 300,
+          payloadFingerprint: 'f'.repeat(64),
+        }),
+      ).rejects.toThrow(RateLimitStoreUnavailableError);
+      expect(hungRollbackRelease).toHaveBeenCalledTimes(1);
+      expect(hungRollbackRelease.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+    });
+
+    it('fails closed with 503 + Retry-After: 2 and logs sanitized telemetry (no emails, cookies, bearer tokens, or PG URIs) on Tier 2 unavailability', async () => {
+      const capturedChunks: string[] = [];
+      const leakyErrorMessage =
+        'connect postgres://dbadmin:SuperSecretPass@db.internal:5432/app failed for user@elimupin.org Authorization: Bearer secret-jwt-123 cookie session_token=tok-xyz';
+
+      const failingStore = {
+        consumeAndPrepareAdmission: vi
+          .fn()
+          .mockRejectedValue(
+            new RateLimitStoreUnavailableError(leakyErrorMessage, 'POOL_CHECKOUT_TIMEOUT', false),
+          ),
+        claimAdmission: vi.fn(),
+      };
+
+      const appLogTest = enableTestCsrfAutoInject(
+        buildApp({
+          logger: {
+            level: 'info',
+            stream: {
+              write(chunk: string) {
+                capturedChunks.push(chunk);
+              },
+            },
+          } as any,
+          corsAllowedOriginsOverride: [TEST_ALLOWED_ORIGIN],
+          services: {
+            rateLimitService: new RateLimitService({
+              tier2Store: failingStore,
+              hmacSecret: 'logging-sanitization-secret-32bytes!',
+            }),
+          },
+        }),
+      );
+      await appLogTest.ready();
+
+      try {
+        const res = await appLogTest.inject({
+          method: 'POST',
+          url: '/api/v1/auth/login',
+          payload: { email: 'learner@elimupin.org', password: 'WrongPassword123!' },
+        });
+        expect(res.statusCode).toBe(503);
+        expect(res.headers['retry-after']).toBe('2');
+        expect(res.json().error.code).toBe('SERVICE_UNAVAILABLE');
+
+        const parsedLogs = capturedChunks
+          .flatMap((chunk) => chunk.split('\n'))
+          .filter(Boolean)
+          .map((line) => JSON.parse(line));
+        const guardLog = parsedLogs.find((entry) => entry.rateLimitUnavailable);
+        expect(guardLog).toBeDefined();
+        expect(guardLog.rateLimitUnavailable).toMatchObject({
+          reason: 'POOL_CHECKOUT_TIMEOUT',
+          isAmbiguousCommit: false,
+          failureMode: 'FAIL_CLOSED',
+          route: '/api/v1/auth/login',
+          method: 'POST',
+        });
+
+        const loggedText = JSON.stringify(guardLog.rateLimitUnavailable);
+        expect(loggedText).not.toContain('SuperSecretPass');
+        expect(loggedText).not.toContain('user@elimupin.org');
+        expect(loggedText).not.toContain('secret-jwt-123');
+        expect(loggedText).not.toContain('tok-xyz');
+      } finally {
+        await appLogTest.close();
+      }
+    });
   });
 
   describe('S-01..S-07: BoundedConcurrencyRegistry Permit Lifecycle, Node 16+ EOF Safety & Cooperative Abort', () => {
@@ -1020,9 +1270,9 @@ describe('Wave 3 WP4 — Hybrid Rate Limiting, Two-Phase Single-Winner Admission
     }
 
     beforeAll(async () => {
-      const connectionString = process.env.DATABASE_TEST_URL || process.env.DATABASE_URL;
+      const connectionString = resolveTestDatabaseUrl();
       if (!connectionString) {
-        throw new Error('DATABASE_TEST_URL or DATABASE_URL is required for live PostgreSQL WP4 tests.');
+        throw new Error('Valid DATABASE_TEST_URL is required for live PostgreSQL WP4 tests.');
       }
 
       livePool = new pg.Pool({

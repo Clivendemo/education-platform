@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { getDb, closeDatabase } from '../../src/db/index.js';
+import { getDb, closeDatabase, type AppDatabase } from '../../src/db/index.js';
 import {
   countries,
   resourceTypes,
@@ -42,12 +42,17 @@ import type {
 import { runPlatformMigrations } from '../../src/db/migrate.js';
 import { setupCommerceSchema } from '../../src/db/seeds/commerce-setup.js';
 import { seedRolesAndPermissions } from '../../src/db/seeds/roles-permissions.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Wave 1 WP1: Payment Integrity, Daraja Allowlist, Reconciliation & Webhook Hardening', () => {
-  const db = getDb();
-  const authService = new DefaultAuthService(db);
-  const rbacService = new DefaultRbacService(db);
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)(
+  'Wave 1 WP1: Payment Integrity, Daraja Allowlist, Reconciliation & Webhook Hardening',
+  () => {
+  let db: AppDatabase;
+  let authService: DefaultAuthService;
+  let rbacService: DefaultRbacService;
 
   let countryId: string;
   let resourceTypeId: string;
@@ -98,6 +103,9 @@ describe('Wave 1 WP1: Payment Integrity, Daraja Allowlist, Reconciliation & Webh
   }
 
   beforeAll(async () => {
+    db = getDb();
+    authService = new DefaultAuthService(db);
+    rbacService = new DefaultRbacService(db);
     await withDbRetry(() => runPlatformMigrations(db));
     await withDbRetry(() => setupCommerceSchema(db));
     await withDbRetry(() => seedRolesAndPermissions(db));

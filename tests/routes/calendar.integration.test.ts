@@ -22,6 +22,7 @@ import {
   defaultCalendarService,
 } from '../../src/services/calendar/calendar.service.js';
 import { CalendarEventNotFoundError } from '../../src/services/calendar/calendar.interface.js';
+import { MemoryStorageProvider } from '../../src/services/storage/memory-storage-provider.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 import { setupCalendarSchema } from '../../src/db/seeds/calendar-setup.js';
 
@@ -204,14 +205,16 @@ describe.skipIf(!isDbAvailable)('Calendar HTTP Route Integration Tests', () => {
       const json = res.json();
       expect(json.data.calendar).toBeDefined();
       expect(json.data.calendar.calendarScope).toBe('ANONYMOUS_SESSION');
-      expect(json.data.sessionId).toBeDefined();
+      expect(json.data.calendar.sessionId).toBeNull();
+      expect(json.data.sessionId).toBeUndefined();
 
-      const setCookie = res.headers['set-cookie'];
-      expect(setCookie).toBeDefined();
-      const cookieStr = Array.isArray(setCookie) ? setCookie[0] : setCookie;
-      expect(cookieStr).toContain(CALENDAR_SESSION_COOKIE_NAME);
+      const issuedCookie = res.cookies.find((c) => c.name === CALENDAR_SESSION_COOKIE_NAME);
+      expect(issuedCookie).toBeDefined();
+      expect(issuedCookie?.value).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
 
-      sessionCookie = `${CALENDAR_SESSION_COOKIE_NAME}=${json.data.sessionId}`;
+      sessionCookie = `${CALENDAR_SESSION_COOKIE_NAME}=${issuedCookie!.value}`;
       createdCalendarIds.push(json.data.calendar.id);
     });
 
@@ -282,7 +285,7 @@ describe.skipIf(!isDbAvailable)('Calendar HTTP Route Integration Tests', () => {
     });
 
     it('rejects cross-session update attempt (Session B cannot update Session A event)', async () => {
-      const otherSessionCookie = `${CALENDAR_SESSION_COOKIE_NAME}=another-random-session-xyz`;
+      const otherSessionCookie = `${CALENDAR_SESSION_COOKIE_NAME}=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
 
       const res = await app.inject({
         method: 'PATCH',
@@ -328,7 +331,10 @@ describe.skipIf(!isDbAvailable)('Calendar HTTP Route Integration Tests', () => {
         method: 'POST',
         url: '/api/v1/calendar/session',
       });
-      const anonSessionId = sessionRes.json().data.sessionId;
+      const anonSessionId = sessionRes.cookies.find(
+        (c) => c.name === CALENDAR_SESSION_COOKIE_NAME,
+      )?.value;
+      expect(anonSessionId).toBeDefined();
       anonSessionCookie = `${CALENDAR_SESSION_COOKIE_NAME}=${anonSessionId}`;
 
       const eventRes = await app.inject({
@@ -399,7 +405,9 @@ describe.skipIf(!isDbAvailable)('Calendar HTTP Route Integration Tests', () => {
           method: 'POST',
           url: '/api/v1/calendar/session',
         });
-        const anonId = sessionRes.json().data.sessionId;
+        const anonId = sessionRes.cookies.find(
+          (c) => c.name === CALENDAR_SESSION_COOKIE_NAME,
+        )!.value;
         createdCalendarIds.push(sessionRes.json().data.calendar.id);
 
         await app.inject({
@@ -450,7 +458,9 @@ describe.skipIf(!isDbAvailable)('Calendar HTTP Route Integration Tests', () => {
         method: 'POST',
         url: '/api/v1/calendar/session',
       });
-      const anonId = sessionRes.json().data.sessionId;
+      const anonId = sessionRes.cookies.find(
+        (c) => c.name === CALENDAR_SESSION_COOKIE_NAME,
+      )!.value;
       createdCalendarIds.push(sessionRes.json().data.calendar.id);
 
       const createdEvent = await app.inject({
@@ -635,7 +645,7 @@ describe('Calendar Transfer CSRF, Transaction Safety & Idempotency Unit Tests', 
         headers: {
           origin: 'http://localhost:3000',
           'content-type': 'application/json',
-          cookie: `${SESSION_COOKIE_NAME}=valid-cal-token; ${CALENDAR_SESSION_COOKIE_NAME}=anon-sid-123`,
+          cookie: `${SESSION_COOKIE_NAME}=valid-cal-token; ${CALENDAR_SESSION_COOKIE_NAME}=11111111-1111-4111-8111-111111111111`,
         },
         payload: {},
       });
@@ -677,7 +687,7 @@ describe('Calendar Transfer CSRF, Transaction Safety & Idempotency Unit Tests', 
         method: 'POST',
         url: '/api/v1/calendar/session/transfer',
         headers: {
-          cookie: `${SESSION_COOKIE_NAME}=valid-cal-token; ${CALENDAR_SESSION_COOKIE_NAME}=anon-sid-456`,
+          cookie: `${SESSION_COOKIE_NAME}=valid-cal-token; ${CALENDAR_SESSION_COOKIE_NAME}=22222222-2222-4222-8222-222222222222`,
         },
       });
       expect(failRes.statusCode).toBe(500);
@@ -687,7 +697,7 @@ describe('Calendar Transfer CSRF, Transaction Safety & Idempotency Unit Tests', 
         method: 'POST',
         url: '/api/v1/calendar/session/transfer',
         headers: {
-          cookie: `${SESSION_COOKIE_NAME}=valid-cal-token; ${CALENDAR_SESSION_COOKIE_NAME}=anon-sid-456`,
+          cookie: `${SESSION_COOKIE_NAME}=valid-cal-token; ${CALENDAR_SESSION_COOKIE_NAME}=22222222-2222-4222-8222-222222222222`,
         },
       });
       expect(okRes.statusCode).toBe(200);
@@ -1045,7 +1055,7 @@ describe('Official Calendar Routes & UUID/Filter Validation Unit Tests', () => {
       const sessionPatchRes = await app.inject({
         method: 'PATCH',
         url: '/api/v1/calendar/session/events/not-a-uuid',
-        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=anon-sid` },
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=33333333-3333-4333-8333-333333333333` },
         payload: { title: 'Updated' },
       });
       expect(sessionPatchRes.statusCode).toBe(400);
@@ -1054,7 +1064,7 @@ describe('Official Calendar Routes & UUID/Filter Validation Unit Tests', () => {
       const sessionDeleteRes = await app.inject({
         method: 'DELETE',
         url: '/api/v1/calendar/session/events/not-a-uuid',
-        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=anon-sid` },
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=33333333-3333-4333-8333-333333333333` },
       });
       expect(sessionDeleteRes.statusCode).toBe(400);
       expect(sessionDeleteRes.json().error.code).toBe('VALIDATION_ERROR');
@@ -1171,7 +1181,7 @@ describe('Official Calendar Routes & UUID/Filter Validation Unit Tests', () => {
       const schoolDeleteRes = await app.inject({
         method: 'DELETE',
         url: `/api/v1/calendar/session/events/${schoolEventId}`,
-        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=anon-sid` },
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=33333333-3333-4333-8333-333333333333` },
       });
       expect(schoolDeleteRes.statusCode).toBe(403);
       expect(schoolDeleteRes.json().error.code).toBe('UNAUTHORIZED_CALENDAR_ACCESS');
@@ -1180,7 +1190,7 @@ describe('Official Calendar Routes & UUID/Filter Validation Unit Tests', () => {
       const invalidDateCreateRes = await app.inject({
         method: 'POST',
         url: '/api/v1/calendar/session/events',
-        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=anon-sid` },
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=33333333-3333-4333-8333-333333333333` },
         payload: {
           eventTypeId: validTypeId,
           title: 'Bad Date Event',
@@ -1451,6 +1461,389 @@ describe('Official Calendar Routes & UUID/Filter Validation Unit Tests', () => {
       });
       expect(exportMissingRes.statusCode).toBe(404);
       expect(exportMissingRes.json().error.code).toBe('CALENDAR_NOT_FOUND');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('enforces cookie-only UUID anonymous session transport: ignores X-Calendar-Session header, omits sessionId from JSON, rejects malformed cookies with 400, and propagates 410 expiry', async () => {
+    const validAnonSessionUuid = '77777777-7777-4777-8777-777777777777';
+    const validTypeId = '33333333-3333-4333-8333-333333333333';
+    const { ExpiredSessionError } = await import(
+      '../../src/services/calendar/calendar.interface.js'
+    );
+
+    const anonCalSpy = vi.fn().mockImplementation(async (sid: string) => {
+      if (sid === validAnonSessionUuid) {
+        throw new ExpiredSessionError();
+      }
+      return {
+        id: '88888888-8888-4888-8888-888888888888',
+        name: 'My Personal Calendar',
+        calendarScope: 'ANONYMOUS_SESSION',
+        sessionId: null,
+        userId: null,
+        status: 'ACTIVE',
+      };
+    });
+    const combinedSpy = vi.fn().mockResolvedValue({
+      calendar: { id: '88888888-8888-4888-8888-888888888888', sessionId: null },
+      officialEvents: [],
+      personalEvents: [],
+      events: [],
+    });
+    const createSpy = vi.fn().mockResolvedValue({
+      id: '99999999-9999-4999-8999-999999999999',
+      title: 'Cookie Only Event',
+    });
+    const transferSpy = vi.fn();
+    const exportSpy = vi.fn().mockResolvedValue({
+      exportId: '55555555-5555-4555-8555-555555555555',
+      calendarId: '66666666-6666-4666-8666-666666666666',
+      exportType: 'PDF',
+      status: 'COMPLETED',
+      downloadUrl: 'https://cdn.example.com/export.pdf',
+      expiresAt: new Date(Date.now() + 86400_000),
+      eventCount: 0,
+    });
+
+    const mockCalService = {
+      getOrCreateAnonymousCalendar: anonCalSpy,
+      getCombinedCalendar: combinedSpy,
+      createEvent: createSpy,
+      transferAnonymousSession: transferSpy,
+      exportCalendar: exportSpy,
+    } as unknown as CalendarService;
+
+    const app = enableTestCsrfAutoInject(
+      buildApp({
+        services: {
+          authService: mockAuthService,
+          calendarService: mockCalService,
+        },
+      }),
+    );
+    await app.ready();
+
+    try {
+      // 1. POST /calendar/session mints UUID cookie and omits sessionId from JSON body
+      const initRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/calendar/session',
+      });
+      expect(initRes.statusCode).toBe(200);
+      expect(initRes.json().data.sessionId).toBeUndefined();
+      expect(initRes.json().data.calendar.sessionId).toBeNull();
+      expect(initRes.cookies.find((c) => c.name === CALENDAR_SESSION_COOKIE_NAME)?.value).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
+
+      // 2. X-Calendar-Session header is completely ignored across GET/POST/transfer/export
+      const spoofedHeaderId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+      const getWithHeaderRes = await app.inject({
+        method: 'GET',
+        url: '/api/v1/calendar/session',
+        headers: { 'x-calendar-session': spoofedHeaderId },
+      });
+      expect(getWithHeaderRes.statusCode).toBe(404);
+      expect(combinedSpy).not.toHaveBeenCalled();
+
+      const createWithHeaderRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/calendar/session/events',
+        headers: { 'x-calendar-session': spoofedHeaderId },
+        payload: {
+          eventTypeId: validTypeId,
+          title: 'Header Spoof Test',
+          startDate: '2026-06-15',
+        },
+      });
+      expect(createWithHeaderRes.statusCode).toBe(201);
+      // Should have auto-generated a fresh cookie UUID instead of trusting the header
+      expect(createSpy.mock.calls[0]?.[0]?.sessionId).not.toBe(spoofedHeaderId);
+
+      const transferWithHeaderRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/calendar/session/transfer',
+        headers: {
+          cookie: `${SESSION_COOKIE_NAME}=valid-cal-token`,
+          'x-calendar-session': spoofedHeaderId,
+        },
+      });
+      expect(transferWithHeaderRes.statusCode).toBe(400);
+      expect(transferWithHeaderRes.json().error.code).toBe('NO_ANONYMOUS_SESSION_TO_TRANSFER');
+      expect(transferSpy).not.toHaveBeenCalled();
+
+      const exportWithHeaderRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/calendar/export',
+        headers: { 'x-calendar-session': spoofedHeaderId },
+        payload: { format: 'PDF' },
+      });
+      expect(exportWithHeaderRes.statusCode).toBe(200);
+      expect(exportSpy.mock.calls[0]?.[0]?.sessionId).toBeUndefined();
+
+      // 3. Malformed calendar_session cookie returns 400 VALIDATION_ERROR without creating a new session, while DELETE remains open
+      const badCookieRoutes: Array<{ method: 'POST' | 'GET'; url: string; payload?: object }> = [
+        { method: 'GET', url: '/api/v1/calendar/session' },
+        { method: 'POST', url: '/api/v1/calendar/session' },
+        {
+          method: 'POST',
+          url: '/api/v1/calendar/session/events',
+          payload: {
+            eventTypeId: validTypeId,
+            title: 'Should Reject Bad Cookie',
+            startDate: '2026-06-15',
+          },
+        },
+        { method: 'POST', url: '/api/v1/calendar/export', payload: { format: 'PDF' } },
+      ];
+      createSpy.mockClear();
+      anonCalSpy.mockClear();
+
+      for (const reqSpec of badCookieRoutes) {
+        const badRes = await app.inject({
+          method: reqSpec.method,
+          url: reqSpec.url,
+          headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=malformed-not-uuid` },
+          payload: reqSpec.payload,
+        });
+        expect(badRes.statusCode).toBe(400);
+        expect(badRes.json().error.code).toBe('VALIDATION_ERROR');
+        expect(badRes.cookies.some((c) => c.name === CALENDAR_SESSION_COOKIE_NAME)).toBe(false);
+      }
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(anonCalSpy).not.toHaveBeenCalled();
+
+      const badTransferRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/calendar/session/transfer',
+        headers: {
+          cookie: `${SESSION_COOKIE_NAME}=valid-cal-token; ${CALENDAR_SESSION_COOKIE_NAME}=malformed-not-uuid`,
+        },
+      });
+      expect(badTransferRes.statusCode).toBe(400);
+      expect(badTransferRes.json().error.code).toBe('VALIDATION_ERROR');
+      expect(transferSpy).not.toHaveBeenCalled();
+
+      // DELETE /calendar/session stays open so malformed cookies can still be cleared
+      const clearBadCookieRes = await app.inject({
+        method: 'DELETE',
+        url: '/api/v1/calendar/session',
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=malformed-not-uuid` },
+      });
+      expect(clearBadCookieRes.statusCode).toBe(200);
+      expect(clearBadCookieRes.json().data.success).toBe(true);
+
+      // 4. Expired or ARCHIVED session returns 410 CALENDAR_SESSION_EXPIRED cleanly
+      const expiredInitRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/calendar/session',
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=${validAnonSessionUuid}` },
+      });
+      expect(expiredInitRes.statusCode).toBe(410);
+      expect(expiredInitRes.json().error.code).toBe('CALENDAR_SESSION_EXPIRED');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('WP3 route regression: returns 410 CALENDAR_SESSION_EXPIRED for archived/expired anonymous sessions, 403 for mismatched ownership, 410 CALENDAR_EXPORT_EXPIRED for expired export links, and preserves authenticated access', async () => {
+    const ownerSessionId = '11111111-1111-4111-8111-111111111111';
+    const otherSessionId = '22222222-2222-4222-8222-222222222222';
+    const anonCalId = '33333333-3333-4333-8333-333333333333';
+    const userCalId = '44444444-4444-4444-8444-444444444444';
+    const eventId = '55555555-5555-4555-8555-555555555555';
+    const exportId = '66666666-6666-4666-8666-666666666666';
+    const eventTypeId = '77777777-7777-4777-8777-777777777777';
+    const now = new Date();
+
+    const makeMockDb = (selectQueue: unknown[][]) => {
+      const queue = [...selectQueue];
+      const nextChain = () => {
+        const result = queue.shift() ?? [];
+        const chain: any = {
+          from: () => chain,
+          innerJoin: () => chain,
+          leftJoin: () => chain,
+          where: () => chain,
+          orderBy: () => chain,
+          limit: () => chain,
+          then: (resolve: (val: unknown) => unknown, reject?: (err: unknown) => unknown) =>
+            Promise.resolve(result).then(resolve, reject),
+        };
+        return chain;
+      };
+      return {
+        select: vi.fn(() => nextChain()),
+        delete: vi.fn(() => ({ where: vi.fn(async () => []) })),
+      } as unknown as AppDatabase;
+    };
+
+    const baseAnonEvent = {
+      event: {
+        id: eventId,
+        calendarId: anonCalId,
+        eventTypeId,
+        title: 'Guest Note',
+        description: null,
+        startDate: '2026-07-01',
+        endDate: null,
+        startTime: null,
+        endTime: null,
+        allDay: true,
+        location: null,
+        sourceType: 'USER',
+        sourceId: null,
+        visibility: 'PRIVATE',
+        status: 'ACTIVE',
+        recurrenceRuleId: null,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: null,
+        updatedBy: null,
+      },
+      eventType: { name: 'Personal', slug: 'personal' },
+    };
+    const makeAnonCal = (overrides: Record<string, unknown> = {}) => ({
+      calendar: {
+        id: anonCalId,
+        name: 'Guest Calendar',
+        description: null,
+        calendarScope: 'ANONYMOUS_SESSION',
+        countryId: null,
+        curriculumId: null,
+        educationLevelId: null,
+        schoolId: null,
+        userId: null,
+        sessionId: ownerSessionId,
+        academicYear: null,
+        status: 'ACTIVE',
+        expiresAt: new Date(now.getTime() + 60_000),
+        createdAt: now,
+        updatedAt: now,
+        ...overrides,
+      },
+      countryStatus: null,
+    });
+
+    const selectQueue: unknown[][] = [
+      // 1. PATCH matching ARCHIVED anonymous session -> 410 CALENDAR_SESSION_EXPIRED
+      [baseAnonEvent],
+      [makeAnonCal({ status: 'ARCHIVED' })],
+      // 2. DELETE matching expired anonymous session -> 410 CALENDAR_SESSION_EXPIRED
+      [baseAnonEvent],
+      [makeAnonCal({ expiresAt: new Date(now.getTime() - 1_000) })],
+      // 3. PATCH mismatched anonymous session -> 403 UNAUTHORIZED_CALENDAR_ACCESS
+      [baseAnonEvent],
+      [makeAnonCal({ status: 'ARCHIVED' })],
+      // 4. GET /calendar/export/:id matching ARCHIVED session -> 410 CALENDAR_SESSION_EXPIRED
+      [
+        {
+          id: exportId,
+          calendarId: anonCalId,
+          exportType: 'PDF',
+          status: 'COMPLETED',
+          storageKey: 'calendar-exports/anon.pdf',
+          expiresAt: new Date(now.getTime() + 60_000),
+        },
+      ],
+      [makeAnonCal({ status: 'ARCHIVED' })],
+      // 5. GET /calendar/export/:id expired export link on ACTIVE session -> 410 CALENDAR_EXPORT_EXPIRED
+      [
+        {
+          id: exportId,
+          calendarId: anonCalId,
+          exportType: 'PDF',
+          status: 'COMPLETED',
+          storageKey: 'calendar-exports/anon-expired.pdf',
+          expiresAt: new Date(now.getTime() - 1_000),
+        },
+      ],
+      [makeAnonCal()],
+      // 6. Authenticated DELETE /me/calendar/events/:id -> 200
+      [{ event: { ...baseAnonEvent.event, calendarId: userCalId }, eventType: baseAnonEvent.eventType }],
+      [
+        {
+          calendar: {
+            ...makeAnonCal().calendar,
+            id: userCalId,
+            calendarScope: 'USER',
+            userId: mockUser.id,
+            sessionId: null,
+            expiresAt: null,
+          },
+          countryStatus: null,
+        },
+      ],
+    ];
+
+    const realCalService = new CalendarService({
+      db: makeMockDb(selectQueue),
+      storageProvider: new MemoryStorageProvider(),
+    });
+
+    const app = enableTestCsrfAutoInject(
+      buildApp({
+        services: {
+          authService: mockAuthService,
+          calendarService: realCalService,
+        },
+      }),
+    );
+    await app.ready();
+
+    try {
+      const archivedPatch = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/calendar/session/events/${eventId}`,
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=${ownerSessionId}` },
+        payload: { title: 'Updated' },
+      });
+      expect(archivedPatch.statusCode).toBe(410);
+      expect(archivedPatch.json().error.code).toBe('CALENDAR_SESSION_EXPIRED');
+
+      const expiredDelete = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/calendar/session/events/${eventId}`,
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=${ownerSessionId}` },
+      });
+      expect(expiredDelete.statusCode).toBe(410);
+      expect(expiredDelete.json().error.code).toBe('CALENDAR_SESSION_EXPIRED');
+
+      const mismatchedPatch = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/calendar/session/events/${eventId}`,
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=${otherSessionId}` },
+        payload: { title: 'Hijack' },
+      });
+      expect(mismatchedPatch.statusCode).toBe(403);
+      expect(mismatchedPatch.json().error.code).toBe('UNAUTHORIZED_CALENDAR_ACCESS');
+
+      const archivedExportGet = await app.inject({
+        method: 'GET',
+        url: `/api/v1/calendar/export/${exportId}`,
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=${ownerSessionId}` },
+      });
+      expect(archivedExportGet.statusCode).toBe(410);
+      expect(archivedExportGet.json().error.code).toBe('CALENDAR_SESSION_EXPIRED');
+
+      const expiredLinkExportGet = await app.inject({
+        method: 'GET',
+        url: `/api/v1/calendar/export/${exportId}`,
+        headers: { cookie: `${CALENDAR_SESSION_COOKIE_NAME}=${ownerSessionId}` },
+      });
+      expect(expiredLinkExportGet.statusCode).toBe(410);
+      expect(expiredLinkExportGet.json().error.code).toBe('CALENDAR_EXPORT_EXPIRED');
+
+      const authedDelete = await app.inject({
+        method: 'DELETE',
+        url: `/api/v1/me/calendar/events/${eventId}`,
+        headers: { cookie: `${SESSION_COOKIE_NAME}=valid-cal-token` },
+      });
+      expect(authedDelete.statusCode).toBe(200);
+      expect(authedDelete.json().data.success).toBe(true);
     } finally {
       await app.close();
     }

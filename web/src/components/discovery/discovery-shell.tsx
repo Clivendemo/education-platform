@@ -8,6 +8,7 @@ import { DiscoveryFilters } from './discovery-filters';
 import { DiscoveryActiveChips } from './discovery-active-chips';
 import { DiscoveryResourceCard } from './discovery-resource-card';
 import { DiscoveryPagination } from './discovery-pagination';
+import { StatusNotice } from '@/components/ui/status-notice';
 
 export interface DiscoveryShellProps {
   country?: string;
@@ -16,6 +17,7 @@ export interface DiscoveryShellProps {
   pillar?: string;
   quality?: string;
   page?: number;
+  hasError?: boolean;
 }
 
 export function DiscoveryShell({
@@ -24,6 +26,7 @@ export function DiscoveryShell({
   searchQuery = '',
   pillar = '',
   page = 1,
+  hasError = false,
 }: DiscoveryShellProps) {
   const { data: resources, meta } = initialData;
   const hasResources = resources && resources.length > 0;
@@ -79,17 +82,49 @@ export function DiscoveryShell({
 
           {/* Result Count Status Bar */}
           <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-3 text-xs text-[var(--text-muted)]">
-            <span>
-              Showing{' '}
-              <strong className="font-semibold text-[var(--text-primary)]">
-                {meta?.total ?? 0}
-              </strong>{' '}
-              published {meta?.total === 1 ? 'resource' : 'resources'}
-            </span>
-            {searchQuery ? (
+            {hasError ? (
+              <span data-testid="discovery-error-status">
+                Unable to retrieve published resources count
+              </span>
+            ) : (
+              <span>
+                Showing{' '}
+                <strong className="font-semibold text-[var(--text-primary)]">
+                  {meta?.total ?? 0}
+                </strong>{' '}
+                published {meta?.total === 1 ? 'resource' : 'resources'}
+              </span>
+            )}
+            {searchQuery && !hasError ? (
               <span className="italic">Ordered by search relevance</span>
             ) : null}
           </div>
+
+          {/* Upstream / Discovery API Error Notice */}
+          {hasError ? (
+            <div data-testid="discovery-error-notice" className="space-y-4">
+              <StatusNotice tone="error" title="Resources temporarily unavailable">
+                <p>
+                  We could not load educational resources right now. Please refresh shortly or try
+                  again.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <Link
+                    href={`/${country}/resources`}
+                    className="inline-flex min-h-9 items-center justify-center rounded-md border border-current px-3 text-xs font-semibold transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                  >
+                    Retry Resources
+                  </Link>
+                  <Link
+                    href={`/${country}/updates`}
+                    className="inline-flex min-h-9 items-center justify-center rounded-md border border-current px-3 text-xs font-medium transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                  >
+                    Browse Education Updates
+                  </Link>
+                </div>
+              </StatusNotice>
+            </div>
+          ) : null}
 
           {/* Resources Grid or Empty State */}
           {hasResources ? (
@@ -101,7 +136,7 @@ export function DiscoveryShell({
                 <DiscoveryResourceCard key={item.id} resource={item} />
               ))}
             </div>
-          ) : (
+          ) : !hasError ? (
             <div
               data-testid="discovery-empty-state"
               className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-6 py-16 text-center"
@@ -145,10 +180,10 @@ export function DiscoveryShell({
                 </Link>
               </div>
             </div>
-          )}
+          ) : null}
 
           {/* Pagination */}
-          {hasResources && meta ? (
+          {!hasError && hasResources && meta ? (
             <DiscoveryPagination
               currentPage={meta.page || page}
               pageSize={meta.pageSize || 20}

@@ -31,11 +31,19 @@ import {
   type ChangePasswordResponseDto,
   type CheckoutOrderDto,
   type CheckoutOrderInput,
+  type ContinueExploringQueryParams,
+  type ContinueExploringResponseDto,
   type CreateCalendarEventInput,
   type EducationUpdateCategoryDto,
   type EntitlementDto,
   type InitiatePaymentInput,
   type InitiatePaymentResponseDto,
+  type ListNotificationsQueryParams,
+  type ListNotificationsResponseDto,
+  type ListSavedResourcesQueryParams,
+  type ListSavedResourcesResponseDto,
+  type MarkAllNotificationsReadResponseDto,
+  type NotificationDto,
   type NotificationPreferencesDto,
   type OfficialCalendarEventDetailDto,
   type OfficialCalendarQueryParams,
@@ -47,6 +55,11 @@ import {
   type PublicUpdateDetailDto,
   type PublicUpdateSummaryDto,
   type PublicUpdatesQueryParams,
+  type ResourceFeedbackSummaryDto,
+  type ResourceRecommendationsQueryParams,
+  type ResourceRecommendationsResponseDto,
+  type SubmitResourceFeedbackInput,
+  type SubmitResourceFeedbackResponseDto,
   type UpdateCalendarEventInput,
   type UpdateNotificationPreferencesRequestDto,
 } from './types';
@@ -223,6 +236,101 @@ export class BrowserApiClient {
       body: input,
       signal,
     });
+  }
+
+  public async listNotifications(
+    params: ListNotificationsQueryParams = {},
+    signal?: AbortSignal,
+  ): Promise<ListNotificationsResponseDto> {
+    const qs = new URLSearchParams();
+    if (params.status) {
+      qs.set('status', params.status);
+    }
+    if (params.category) {
+      qs.set('category', params.category);
+    }
+    if (params.page !== undefined) {
+      qs.set('page', String(params.page));
+    }
+    if (params.limit !== undefined) {
+      qs.set('limit', String(params.limit));
+    }
+    const queryString = qs.toString();
+    return this.request<ListNotificationsResponseDto>(
+      `/me/notifications${queryString ? `?${queryString}` : ''}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async listSavedResources(
+    params: ListSavedResourcesQueryParams = {},
+    signal?: AbortSignal,
+  ): Promise<ListSavedResourcesResponseDto> {
+    const qs = new URLSearchParams();
+    if (params.page !== undefined) {
+      qs.set('page', String(params.page));
+    }
+    if (params.pageSize !== undefined) {
+      qs.set('pageSize', String(params.pageSize));
+    }
+    if (params.q && params.q.trim().length > 0) {
+      qs.set('q', params.q.trim());
+    }
+    if (params.pillar && params.pillar.trim().length > 0) {
+      qs.set('pillar', params.pillar.trim());
+    }
+    if (params.subject && params.subject.trim().length > 0) {
+      qs.set('subject', params.subject.trim());
+    }
+    if (params.grade && params.grade.trim().length > 0) {
+      qs.set('grade', params.grade.trim());
+    }
+    const queryString = qs.toString();
+    return this.requestEnvelope<ListSavedResourcesResponseDto>(
+      `/library/resources${queryString ? `?${queryString}` : ''}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async markNotificationRead(
+    notificationId: string,
+    signal?: AbortSignal,
+  ): Promise<NotificationDto> {
+    return this.request<NotificationDto>(
+      `/me/notifications/${encodeURIComponent(notificationId.trim())}/read`,
+      {
+        method: 'POST',
+        signal,
+      },
+    );
+  }
+
+  public async markAllNotificationsRead(
+    signal?: AbortSignal,
+  ): Promise<MarkAllNotificationsReadResponseDto> {
+    return this.request<MarkAllNotificationsReadResponseDto>('/me/notifications/read-all', {
+      method: 'POST',
+      signal,
+    });
+  }
+
+  public async archiveNotification(
+    notificationId: string,
+    signal?: AbortSignal,
+  ): Promise<NotificationDto> {
+    return this.request<NotificationDto>(
+      `/me/notifications/${encodeURIComponent(notificationId.trim())}/archive`,
+      {
+        method: 'POST',
+        signal,
+      },
+    );
   }
 
   public async getUpdateCategories(
@@ -542,6 +650,80 @@ export class BrowserApiClient {
   ): Promise<CalendarExportResponseDto> {
     return this.request<CalendarExportResponseDto>(
       `/calendar/export/${encodeURIComponent(exportId.trim())}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async getResourceFeedbackSummary(
+    resourceId: string,
+    signal?: AbortSignal,
+  ): Promise<ResourceFeedbackSummaryDto> {
+    return this.request<ResourceFeedbackSummaryDto>(
+      `/catalogue/resources/${encodeURIComponent(resourceId.trim())}/feedback-summary`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async submitResourceFeedback(
+    resourceId: string,
+    input: SubmitResourceFeedbackInput,
+    signal?: AbortSignal,
+  ): Promise<SubmitResourceFeedbackResponseDto> {
+    return this.request<SubmitResourceFeedbackResponseDto>(
+      `/resources/${encodeURIComponent(resourceId.trim())}/feedback`,
+      {
+        method: 'POST',
+        body: input,
+        signal,
+      },
+    );
+  }
+
+  public async getResourceRecommendations(
+    resourceId: string,
+    params: ResourceRecommendationsQueryParams = {},
+    signal?: AbortSignal,
+  ): Promise<ResourceRecommendationsResponseDto> {
+    const qs = new URLSearchParams();
+    if (params.surface) {
+      qs.set('surface', params.surface);
+    }
+    if (params.limit !== undefined) {
+      qs.set('limit', String(params.limit));
+    }
+    if (params.country) {
+      qs.set('country', params.country);
+    }
+    const queryString = qs.toString();
+    return this.requestEnvelope<ResourceRecommendationsResponseDto>(
+      `/resources/${encodeURIComponent(resourceId.trim())}/recommendations${queryString ? `?${queryString}` : ''}`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  }
+
+  public async getContinueExploringRecommendations(
+    params: ContinueExploringQueryParams = {},
+    signal?: AbortSignal,
+  ): Promise<ContinueExploringResponseDto> {
+    const qs = new URLSearchParams();
+    if (params.country) {
+      qs.set('country', params.country);
+    }
+    if (params.limit !== undefined) {
+      qs.set('limit', String(params.limit));
+    }
+    const queryString = qs.toString();
+    return this.requestEnvelope<ContinueExploringResponseDto>(
+      `/recommendations/continue-exploring${queryString ? `?${queryString}` : ''}`,
       {
         method: 'GET',
         signal,

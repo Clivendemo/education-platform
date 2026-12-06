@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { getDb, closeDatabase } from '../../src/db/index.js';
+import { getDb, closeDatabase, type AppDatabase } from '../../src/db/index.js';
 import {
   calendars,
   calendarEvents,
@@ -11,11 +11,14 @@ import {
   schools,
   users,
 } from '../../src/db/schemas.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 import { setupCalendarSchema } from '../../src/db/seeds/calendar-setup.js';
 
-describe('Calendar Database Integration Tests', () => {
-  const db = getDb();
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Calendar Database Integration Tests', () => {
+  let db: AppDatabase;
   let testCountryId: string;
   let testSchoolId: string;
   let testUserId: string;
@@ -24,6 +27,7 @@ describe('Calendar Database Integration Tests', () => {
   const createdRuleIds: string[] = [];
 
   beforeAll(async () => {
+    db = getDb();
     // 1. Ensure calendar schema and event types are setup
     await withDbRetry(() => setupCalendarSchema(db));
 

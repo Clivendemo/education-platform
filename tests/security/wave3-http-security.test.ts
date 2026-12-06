@@ -717,5 +717,31 @@ describe('Wave 3 WP3 — HTTP Security, Strict CORS, Staged HSTS, Conjunctive CS
         await app.close();
       }
     });
+
+    it('rejects X-Calendar-Session in CORS preflight Access-Control-Request-Headers with 403', async () => {
+      const app = buildApp({
+        logger: false,
+        corsAllowedOriginsOverride: [ALLOWED_ORIGIN],
+        csrfSecretOverride: TEST_CSRF_SECRET,
+        services: { rateLimitService: makeIsolatedRateLimitService() },
+      });
+      await app.ready();
+
+      try {
+        const res = await app.inject({
+          method: 'OPTIONS',
+          url: '/api/v1/calendar/session',
+          headers: {
+            origin: ALLOWED_ORIGIN,
+            'access-control-request-method': 'POST',
+            'access-control-request-headers': 'Content-Type, X-Calendar-Session',
+          },
+        });
+
+        expect(res.statusCode).toBe(403);
+      } finally {
+        await app.close();
+      }
+    });
   });
 });

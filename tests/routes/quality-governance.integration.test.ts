@@ -4,6 +4,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { buildApp } from '../../src/app.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
 import { db } from '../../src/db/index.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 import {
   countries,
@@ -19,7 +20,7 @@ import {
 import { defaultRbacService } from '../../src/services/rbac.service.js';
 import { defaultQualityGovernanceService } from '../../src/services/quality-governance.service.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)('Quality Governance Route Integration Tests', () => {
   const createdUserIds: string[] = [];

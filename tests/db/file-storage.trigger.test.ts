@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { eq } from 'drizzle-orm';
 import { db } from '../../src/db/index.js';
 import {
@@ -9,7 +10,9 @@ import {
   resourceFiles,
 } from '../../src/db/schemas.js';
 
-describe('Prompt 09: File Storage Neon Database Integrity & Publication Triggers', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Prompt 09: File Storage Neon Database Integrity & Publication Triggers', () => {
   let countryId: string;
   let typeId: string;
   let testResourceId: string;

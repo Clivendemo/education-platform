@@ -1,35 +1,58 @@
-'use client';
+import 'server-only';
 
-import { useRouter } from 'next/navigation';
-import React, { useEffect } from 'react';
+import type { Metadata } from 'next';
+import { redirect } from 'next/navigation';
+import React from 'react';
 import { LearnerDashboardNav } from '@/components/dashboard/learner-dashboard-nav';
 import { LearnerEntitlementsShell } from '@/components/dashboard/learner-entitlements-shell';
-import { useAuth } from '@/lib/auth/auth-context';
+import { getServerAuthenticatedUser } from '@/lib/auth/server-auth';
 
-function EntitlementsPageSkeleton() {
-  return (
-    <div className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6 lg:px-8 space-y-6">
-      <div className="h-28 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div className="h-52 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
-        <div className="h-52 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
-      </div>
-    </div>
-  );
+export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = {
+  title: 'Purchased Resources | ElimuPin',
+  description:
+    'Access and download your active purchased premium CBC and KCSE educational resources.',
+  robots: {
+    index: false,
+    follow: false,
+  },
+};
+
+function buildReturnPath(
+  basePath: string,
+  rawSearchParams?: Record<string, string | string[] | undefined>,
+): string {
+  if (!rawSearchParams) {
+    return basePath;
+  }
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(rawSearchParams)) {
+    if (typeof value === 'string') {
+      params.append(key, value);
+    } else if (Array.isArray(value)) {
+      for (const entry of value) {
+        params.append(key, entry);
+      }
+    }
+  }
+  const query = params.toString();
+  return query ? `${basePath}?${query}` : basePath;
 }
 
-export default function LearnerEntitlementsPage() {
-  const router = useRouter();
-  const { user, isAuthenticated, isLoading } = useAuth();
+interface LearnerEntitlementsPageProps {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}
 
-  useEffect(() => {
-    if (!isLoading && !isAuthenticated) {
-      router.replace('/login?next=%2Fdashboard%2Fentitlements');
-    }
-  }, [isAuthenticated, isLoading, router]);
-
-  if (isLoading || !isAuthenticated || !user) {
-    return <EntitlementsPageSkeleton />;
+export default async function LearnerEntitlementsPage({
+  searchParams,
+}: LearnerEntitlementsPageProps = {}) {
+  const user = await getServerAuthenticatedUser();
+  if (!user) {
+    const resolvedSearchParams = searchParams ? await searchParams : undefined;
+    const returnPath = buildReturnPath('/dashboard/entitlements', resolvedSearchParams);
+    redirect(`/login?next=${encodeURIComponent(returnPath)}`);
+    return null;
   }
 
   return (

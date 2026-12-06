@@ -30,11 +30,15 @@ import {
   RateLimitService,
 } from '../../src/services/rate-limit.service.js';
 import {
+  isTestDatabaseAvailable,
+  resolveTestDatabaseUrl,
+} from '../helpers/db-availability.js';
+import {
   enableTestCsrfAutoInject,
   TEST_ALLOWED_ORIGIN,
 } from '../helpers/build-test-app.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 /**
  * Deterministic simulator of PostgreSQL `jsonb_out` (`(v::jsonb)::text`) formatting over normalized JSON:
@@ -401,9 +405,9 @@ describe('Wave 3 WP7 — Audit & Structured Pino Log Redaction, UTF-8/JSONB Hygi
     }
 
     beforeAll(async () => {
-      const connectionString = process.env.DATABASE_TEST_URL || process.env.DATABASE_URL;
+      const connectionString = resolveTestDatabaseUrl();
       if (!connectionString) {
-        throw new Error('DATABASE_TEST_URL or DATABASE_URL is required for live PostgreSQL WP7 tests.');
+        throw new Error('Valid DATABASE_TEST_URL is required for live PostgreSQL WP7 tests.');
       }
       roPool = new pg.Pool({
         connectionString,

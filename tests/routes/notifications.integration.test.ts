@@ -19,9 +19,12 @@ import {
 import { MockEmailDeliveryProvider } from '../../src/services/notifications/mock-email-provider.js';
 import { MockSmsDeliveryProvider } from '../../src/services/notifications/mock-sms-provider.js';
 import { SESSION_COOKIE_NAME } from '../../src/services/auth.service.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Notifications Route & Worker Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Notifications Route & Worker Integration Tests', () => {
   let app: FastifyInstance;
   let customMockEmailProvider: MockEmailDeliveryProvider;
   let customMockSmsProvider: MockSmsDeliveryProvider;

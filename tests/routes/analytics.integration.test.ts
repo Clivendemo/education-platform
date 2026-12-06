@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { eq } from 'drizzle-orm';
@@ -13,7 +14,9 @@ import {
 } from '../../src/db/schemas.js';
 import { SESSION_COOKIE_NAME } from '../../src/services/auth.service.js';
 
-describe('Analytics Route Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Analytics Route Integration Tests', () => {
   let app: FastifyInstance;
   let adminToken: string;
   let managerToken: string;

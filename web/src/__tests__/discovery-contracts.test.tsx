@@ -1,6 +1,6 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import React from 'react';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 
 // Mock server-only before any component imports
 vi.mock('server-only', () => ({}));
@@ -139,72 +139,79 @@ describe('Phase 3 Frontend: Public Resource Discovery & CBC Navigation Contract 
     vi.clearAllMocks();
     mockSearchParamsValue = new URLSearchParams('');
     // Mock global fetch for taxonomy / server fetches
-    global.fetch = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/api/v1/curricula?')) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/v1/curricula?')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [
+                  { id: 'cur-cbc', name: 'Competency-Based Curriculum', code: 'CBC', slug: 'cbc' },
+                ],
+              }),
+          });
+        }
+        if (url.includes('/versions')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [{ id: 'ver-1', versionName: 'CBC 2024', status: 'CURRENT' }],
+              }),
+          });
+        }
+        if (url.includes('/levels')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [{ id: 'lvl-1', name: 'Senior School', slug: 'senior-school', code: 'SS' }],
+              }),
+          });
+        }
+        if (url.includes('/grades')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [{ id: 'grd-10', name: 'Grade 10', slug: 'grade-10', code: 'G10' }],
+              }),
+          });
+        }
+        if (url.includes('/subjects')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [{ id: 'sub-math', name: 'Mathematics', slug: 'mathematics', code: 'MATH' }],
+              }),
+          });
+        }
+        if (url.includes('/topics')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [
+                  { id: 'top-1', name: 'Numbers', slug: 'numbers', parentId: null },
+                  { id: 'top-2', name: 'Fractions', slug: 'fractions', parentId: 'top-1' },
+                ],
+              }),
+          });
+        }
+        // Default catalogue / search response
         return Promise.resolve({
           ok: true,
-          json: () =>
-            Promise.resolve({
-              data: [
-                { id: 'cur-cbc', name: 'Competency-Based Curriculum', code: 'CBC', slug: 'cbc' },
-              ],
-            }),
+          json: () => Promise.resolve(sampleDiscoveryData),
         });
-      }
-      if (url.includes('/versions')) {
-        return Promise.resolve({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              data: [{ id: 'ver-1', versionName: 'CBC 2024', status: 'CURRENT' }],
-            }),
-        });
-      }
-      if (url.includes('/levels')) {
-        return Promise.resolve({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              data: [{ id: 'lvl-1', name: 'Senior School', slug: 'senior-school', code: 'SS' }],
-            }),
-        });
-      }
-      if (url.includes('/grades')) {
-        return Promise.resolve({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              data: [{ id: 'grd-10', name: 'Grade 10', slug: 'grade-10', code: 'G10' }],
-            }),
-        });
-      }
-      if (url.includes('/subjects')) {
-        return Promise.resolve({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              data: [{ id: 'sub-math', name: 'Mathematics', slug: 'mathematics', code: 'MATH' }],
-            }),
-        });
-      }
-      if (url.includes('/topics')) {
-        return Promise.resolve({
-          ok: true,
-          json: () =>
-            Promise.resolve({
-              data: [
-                { id: 'top-1', name: 'Numbers', slug: 'numbers', parentId: null },
-                { id: 'top-2', name: 'Fractions', slug: 'fractions', parentId: 'top-1' },
-              ],
-            }),
-        });
-      }
-      // Default catalogue / search response
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve(sampleDiscoveryData),
-      });
-    }) as any;
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   // Specification 1: Canonical route behaviour
@@ -372,5 +379,338 @@ describe('Phase 3 Frontend: Public Resource Discovery & CBC Navigation Contract 
 
     const nextLink = screen.getByRole('link', { name: 'Next page' });
     expect(nextLink.getAttribute('href')).toBe('/ke/resources?q=physics&pillar=past_papers&page=3');
+  });
+
+  // Stage 5 WP-S5-FIX-02: CBC taxonomy option values use code (fallback to UUID) never slug
+  it('10. should emit CBC code (and UUID fallback when code is missing) rather than slug', async () => {
+    mockSearchParamsValue = new URLSearchParams(
+      'educationLevel=SS&grade=G10&subject=MATH',
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/v1/curricula?')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [
+                  { id: 'cur-cbc', name: 'Competency-Based Curriculum', code: 'CBC', slug: 'cbc' },
+                ],
+              }),
+          });
+        }
+        if (url.includes('/versions')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [{ id: 'ver-1', versionName: 'CBC 2024', status: 'CURRENT' }],
+              }),
+          });
+        }
+        if (url.includes('/levels')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [{ id: 'lvl-1', name: 'Senior School', slug: 'senior-school', code: 'SS' }],
+              }),
+          });
+        }
+        if (url.includes('/grades/') && url.includes('/pathways')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ data: [] }),
+          });
+        }
+        if (url.includes('/grades/') && url.includes('/subjects')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [{ id: 'sub-math', name: 'Mathematics', slug: 'mathematics', code: 'MATH' }],
+              }),
+          });
+        }
+        if (url.includes('/grades')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [{ id: 'grd-10', name: 'Grade 10', slug: 'grade-10', code: 'G10' }],
+              }),
+          });
+        }
+        if (url.includes('/topics')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [
+                  { id: 'top-1', name: 'Numbers', slug: 'numbers', parentId: null },
+                  { id: 'top-2', name: 'Fractions', slug: 'fractions', parentId: 'top-1' },
+                ],
+              }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(sampleDiscoveryData),
+        });
+      }),
+    );
+
+    render(<DiscoveryFilters country="ke" />);
+
+    const levelSelect = (await screen.findByLabelText('Education Level')) as HTMLSelectElement;
+    const gradeSelect = (await screen.findByLabelText('Grade')) as HTMLSelectElement;
+    const subjectSelect = (await screen.findByLabelText('Subject')) as HTMLSelectElement;
+    const strandSelect = (await screen.findByLabelText('CBC Strand')) as HTMLSelectElement;
+
+    expect(levelSelect.value).toBe('SS');
+    expect(gradeSelect.value).toBe('G10');
+    expect(subjectSelect.value).toBe('MATH');
+
+    // Topic lacks code -> option value must be UUID/ID ('top-1'), never slug ('numbers')
+    const topicOptions = Array.from(strandSelect.options).map((o) => o.value);
+    expect(topicOptions).toContain('top-1');
+    expect(topicOptions).not.toContain('numbers');
+
+    fireEvent.change(strandSelect, { target: { value: 'top-1' } });
+    expect(mockPush).toHaveBeenCalledWith(expect.stringContaining('topic=top-1'));
+
+    fireEvent.change(gradeSelect, { target: { value: 'G10' } });
+    expect(mockPush).toHaveBeenCalledWith(expect.stringContaining('grade=G10'));
+    expect(mockPush).not.toHaveBeenCalledWith(expect.stringContaining('grade=grade-10'));
+  });
+
+  // Stage 5 WP-S5-FIX-03: Remove unsupported subTopic UI control while preserving strand filtering
+  it('11. should not render unsupported subTopic control even when child topics exist', async () => {
+    mockSearchParamsValue = new URLSearchParams(
+      'educationLevel=SS&grade=G10&subject=MATH&subTopic=fractions',
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/v1/curricula?')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ data: [{ id: 'cur-cbc', code: 'CBC', slug: 'cbc' }] }),
+          });
+        }
+        if (url.includes('/versions')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ data: [{ id: 'ver-1', status: 'CURRENT' }] }),
+          });
+        }
+        if (url.includes('/levels')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({ data: [{ id: 'lvl-1', name: 'Senior School', code: 'SS' }] }),
+          });
+        }
+        if (url.includes('/education-levels/')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ data: [{ id: 'grd-10', name: 'Grade 10', code: 'G10' }] }),
+          });
+        }
+        if (url.includes('/pathways')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: [] }) });
+        }
+        if (url.includes('/subjects') && !url.includes('/topics')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({ data: [{ id: 'sub-math', name: 'Mathematics', code: 'MATH' }] }),
+          });
+        }
+        if (url.includes('/topics')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [
+                  { id: 'top-1', name: 'Numbers', slug: 'numbers', code: 'NUM', parentId: null },
+                  { id: 'top-2', name: 'Fractions', slug: 'fractions', code: 'FRAC', parentId: 'top-1' },
+                ],
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(sampleDiscoveryData) });
+      }),
+    );
+
+    render(<DiscoveryFilters country="ke" />);
+
+    const strandSelect = (await screen.findByLabelText('CBC Strand')) as HTMLSelectElement;
+    expect(strandSelect).toBeDefined();
+    expect(screen.queryByLabelText('CBC Sub-strand')).toBeNull();
+    expect(screen.queryByText('All Sub-strands')).toBeNull();
+  });
+
+  // Stage 5 WP-S5-FIX-04: Surface Discovery API failures instead of false empty results
+  it('12. should surface upstream discovery API failures as an error notice without false empty state', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/v1/catalogue/resources') || url.includes('/api/v1/search/resources')) {
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            json: () => Promise.resolve({ error: { message: 'Service Unavailable' } }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: [] }) });
+      }),
+    );
+
+    const element = await CountryResourcesPage({
+      params: Promise.resolve({ country: 'ke' }),
+      searchParams: Promise.resolve({}),
+    });
+
+    render(element);
+
+    expect(screen.getByTestId('discovery-error-notice')).toBeDefined();
+    expect(screen.getByText('Resources temporarily unavailable')).toBeDefined();
+    expect(screen.queryByTestId('discovery-empty-state')).toBeNull();
+    expect(screen.queryByText('No matching educational resources')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Retry Resources' })).toBeDefined();
+  });
+
+  // Stage 5 WP-S5-FIX-05: Deep-link taxonomy hydration & parent-child consistency
+  it('13. should hydrate Education Level and children from deep-linked grade/subject without educationLevel param', async () => {
+    mockSearchParamsValue = new URLSearchParams('subject=math');
+
+    const multiLevelFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/api/v1/curricula?')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({ data: [{ id: 'cur-cbc', name: 'CBC', code: 'CBC', slug: 'cbc' }] }),
+        });
+      }
+      if (url.includes('/versions')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ data: [{ id: 'ver-1', status: 'CURRENT' }] }),
+        });
+      }
+      if (url.includes('/levels')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              data: [
+                { id: 'lvl-pri', name: 'Primary School', code: 'PRI' },
+                { id: 'lvl-ss', name: 'Senior School', code: 'SS' },
+              ],
+            }),
+        });
+      }
+      if (url.includes('/education-levels/lvl-pri/grades')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ data: [{ id: 'grd-1', name: 'Grade 1', code: 'G1' }] }),
+        });
+      }
+      if (url.includes('/education-levels/lvl-ss/grades')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ data: [{ id: 'grd-10', name: 'Grade 10', code: 'G10' }] }),
+        });
+      }
+      if (url.includes('/grades/grd-1/subjects')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ data: [{ id: 'sub-lit', name: 'Literacy', code: 'LIT' }] }),
+        });
+      }
+      if (url.includes('/grades/grd-10/subjects')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({ data: [{ id: 'sub-math', name: 'Mathematics', code: 'MATH' }] }),
+        });
+      }
+      if (url.includes('/pathways')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: [] }) });
+      }
+      if (url.includes('/subjects/sub-math/topics')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({ data: [{ id: 'top-alg', name: 'Algebra', code: 'ALG', parentId: null }] }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(sampleDiscoveryData) });
+    });
+
+    vi.stubGlobal('fetch', multiLevelFetch);
+
+    render(<DiscoveryFilters country="ke" />);
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('Education Level') as HTMLSelectElement).value).toBe('SS');
+      expect((screen.getByLabelText('Grade') as HTMLSelectElement).value).toBe('G10');
+      expect((screen.getByLabelText('Subject') as HTMLSelectElement).value).toBe('MATH');
+      expect(screen.getByLabelText('CBC Strand')).toBeDefined();
+    });
+  });
+
+  // Stage 5 WP-S5-FIX-05: Prevent invalid parent-child selections when URL parent conflicts with child
+  it('14. should not create invalid parent-child selections when deep-linked grade belongs to a different level', async () => {
+    mockSearchParamsValue = new URLSearchParams('educationLevel=PRI&grade=G10');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/v1/curricula?')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ data: [{ id: 'cur-cbc', code: 'CBC', slug: 'cbc' }] }),
+          });
+        }
+        if (url.includes('/versions')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ data: [{ id: 'ver-1', status: 'CURRENT' }] }),
+          });
+        }
+        if (url.includes('/levels')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                data: [
+                  { id: 'lvl-pri', name: 'Primary School', code: 'PRI' },
+                  { id: 'lvl-ss', name: 'Senior School', code: 'SS' },
+                ],
+              }),
+          });
+        }
+        if (url.includes('/education-levels/lvl-pri/grades')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ data: [{ id: 'grd-1', name: 'Grade 1', code: 'G1' }] }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: [] }) });
+      }),
+    );
+
+    render(<DiscoveryFilters country="ke" />);
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('Education Level') as HTMLSelectElement).value).toBe('PRI');
+      expect((screen.getByLabelText('Grade') as HTMLSelectElement).value).toBe('');
+    });
+    expect(screen.queryByLabelText('Subject')).toBeNull();
   });
 });

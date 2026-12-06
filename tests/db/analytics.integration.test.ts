@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db } from '../../src/db/index.js';
@@ -9,7 +10,9 @@ import {
 } from '../../src/db/schemas.js';
 import { DefaultAnalyticsService } from '../../src/services/analytics.service.js';
 
-describe('Analytics Database Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Analytics Database Integration Tests', () => {
   const service = new DefaultAnalyticsService(db);
   let viewTypeId: string;
   let searchTypeId: string;

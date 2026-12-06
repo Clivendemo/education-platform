@@ -14,11 +14,10 @@ import {
 import { seedKenyaGeography } from '../../src/db/seeds/kenya-geography.js';
 import { seedKenyaCurriculum } from '../../src/db/seeds/kenya-curriculum.js';
 import { DbCurriculumService } from '../../src/services/curriculum.service.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(
-  process.env.DATABASE_TEST_URL || process.env.DATABASE_URL,
-);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)('Curriculum Database Integration Tests', () => {
   const service = new DbCurriculumService(db);

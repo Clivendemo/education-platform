@@ -357,48 +357,50 @@ describe('ElimuPin Phase 2 Public Homepage & Navigation Contracts', () => {
   it('Area 5: enforces 250ms debounce, short-circuits < 2 chars, aborts obsolete requests, and supports keyboard navigation', async () => {
     vi.useFakeTimers();
 
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        data: [
-          { text: 'Form 4 Mathematics', type: 'CURRICULUM_TOPIC' },
-          { text: 'Form 4 Physics', type: 'CURRICULUM_TOPIC' },
-        ],
-        meta: { count: 2, query: 'form 4', fallbackUsed: false },
-      }),
-    });
-    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          data: [
+            { text: 'Form 4 Mathematics', type: 'CURRICULUM_TOPIC' },
+            { text: 'Form 4 Physics', type: 'CURRICULUM_TOPIC' },
+          ],
+          meta: { count: 2, query: 'form 4', fallbackUsed: false },
+        }),
+      });
+      vi.stubGlobal('fetch', fetchMock);
 
-    render(React.createElement(AutocompleteSearch, { country: 'ke' }));
-    const input = screen.getByRole('combobox');
+      render(React.createElement(AutocompleteSearch, { country: 'ke' }));
+      const input = screen.getByRole('combobox');
 
-    // 1 char: short-circuit (no fetch)
-    fireEvent.change(input, { target: { value: 'f' } });
-    vi.advanceTimersByTime(300);
-    expect(fetchMock).not.toHaveBeenCalled();
+      // 1 char: short-circuit (no fetch)
+      fireEvent.change(input, { target: { value: 'f' } });
+      vi.advanceTimersByTime(300);
+      expect(fetchMock).not.toHaveBeenCalled();
 
-    // 2+ chars: debounced fetch after 250ms
-    fireEvent.change(input, { target: { value: 'form 4' } });
-    expect(fetchMock).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(260);
+      // 2+ chars: debounced fetch after 250ms
+      fireEvent.change(input, { target: { value: 'form 4' } });
+      expect(fetchMock).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(260);
 
-    await act(async () => {
-      // flush microtasks
-    });
+      await act(async () => {
+        // flush microtasks
+      });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    // Arrow down moves highlight down listbox
-    fireEvent.keyDown(input, { key: 'ArrowDown' });
-    const option1 = screen.getByText('Form 4 Mathematics');
-    expect(option1).toBeDefined();
+      // Arrow down moves highlight down listbox
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      const option1 = screen.getByText('Form 4 Mathematics');
+      expect(option1).toBeDefined();
 
-    // Escape closes listbox
-    fireEvent.keyDown(input, { key: 'Escape' });
-    expect(screen.queryByRole('listbox')).toBeNull();
-
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
+      // Escape closes listbox
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(screen.queryByRole('listbox')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   // Area 6: Actionable Canonical Links & Honest Non-Clickable Fallbacks
@@ -862,98 +864,100 @@ describe('ElimuPin Phase 2 Public Homepage & Navigation Contracts', () => {
     it('renders AutocompleteSearch with responsive stacked-to-row controls, 44px touch targets, natural wrapping options, highlight ring, and live region announcements', async () => {
       vi.useFakeTimers();
 
-      let resolveFetch!: (value: unknown) => void;
-      const pendingResponse = new Promise((resolve) => {
-        resolveFetch = resolve;
-      });
-      const fetchMock = vi.fn().mockReturnValue(pendingResponse);
-      vi.stubGlobal('fetch', fetchMock);
-
-      const { container } = render(
-        React.createElement(AutocompleteSearch, { country: 'ke' }),
-      );
-
-      const input = screen.getByRole('combobox');
-      expect(input.className).toContain('text-base');
-      expect(input.className).toContain('min-w-0');
-      expect(input.className).toContain('flex-1');
-      expect(input.className).not.toContain('pr-24');
-
-      const controlRow = input.parentElement;
-      expect(controlRow).not.toBeNull();
-      expect(controlRow!.className).toContain('flex-col');
-      expect(controlRow!.className).toContain('sm:flex-row');
-
-      const submitBtn = container.querySelector('button[type="submit"]') as HTMLButtonElement;
-      expect(submitBtn).not.toBeNull();
-      expect(submitBtn.className).toContain('min-h-11');
-      expect(submitBtn.className).toContain('w-full');
-      expect(submitBtn.className).toContain('sm:w-auto');
-
-      const liveRegion = container.querySelector('[aria-live="polite"]');
-      expect(liveRegion).not.toBeNull();
-      expect(liveRegion!.className).toContain('sr-only');
-      expect(liveRegion!.textContent).toBe('');
-
-      // Trigger debounced fetch -> loading announcement
-      fireEvent.change(input, { target: { value: 'kcse math' } });
-      expect(liveRegion!.textContent).toBe('Searching curriculum materials...');
-
-      await act(async () => {
-        vi.advanceTimersByTime(260);
-      });
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-
-      await act(async () => {
-        resolveFetch({
-          ok: true,
-          json: async () => ({
-            data: [
-              {
-                text: 'KCSE Mathematics Paper 1 Comprehensive Marking Scheme Guide',
-                type: 'RESOURCE',
-                context: {
-                  curriculum: '8-4-4 Curriculum',
-                  grade: 'Form 4',
-                  subject: 'Mathematics',
-                },
-              },
-              {
-                text: 'Form 4 Physics',
-                type: 'CURRICULUM_TOPIC',
-              },
-            ],
-            meta: { count: 2, query: 'kcse math', fallbackUsed: false },
-          }),
+      try {
+        let resolveFetch!: (value: unknown) => void;
+        const pendingResponse = new Promise((resolve) => {
+          resolveFetch = resolve;
         });
-      });
+        const fetchMock = vi.fn().mockReturnValue(pendingResponse);
+        vi.stubGlobal('fetch', fetchMock);
 
-      expect(liveRegion!.textContent).toBe('2 search suggestions available.');
+        const { container } = render(
+          React.createElement(AutocompleteSearch, { country: 'ke' }),
+        );
 
-      const options = screen.getAllByRole('option');
-      expect(options).toHaveLength(2);
-      for (const opt of options) {
-        expect(opt.className).toContain('min-h-11');
-        expect(opt.className).toContain('flex-col');
-        expect(opt.className).toContain('sm:flex-row');
+        const input = screen.getByRole('combobox');
+        expect(input.className).toContain('text-base');
+        expect(input.className).toContain('min-w-0');
+        expect(input.className).toContain('flex-1');
+        expect(input.className).not.toContain('pr-24');
+
+        const controlRow = input.parentElement;
+        expect(controlRow).not.toBeNull();
+        expect(controlRow!.className).toContain('flex-col');
+        expect(controlRow!.className).toContain('sm:flex-row');
+
+        const submitBtn = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+        expect(submitBtn).not.toBeNull();
+        expect(submitBtn.className).toContain('min-h-11');
+        expect(submitBtn.className).toContain('w-full');
+        expect(submitBtn.className).toContain('sm:w-auto');
+
+        const liveRegion = container.querySelector('[aria-live="polite"]');
+        expect(liveRegion).not.toBeNull();
+        expect(liveRegion!.className).toContain('sr-only');
+        expect(liveRegion!.textContent).toBe('');
+
+        // Trigger debounced fetch -> loading announcement
+        fireEvent.change(input, { target: { value: 'kcse math' } });
+        expect(liveRegion!.textContent).toBe('Searching curriculum materials...');
+
+        await act(async () => {
+          vi.advanceTimersByTime(260);
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        await act(async () => {
+          resolveFetch({
+            ok: true,
+            json: async () => ({
+              data: [
+                {
+                  text: 'KCSE Mathematics Paper 1 Comprehensive Marking Scheme Guide',
+                  type: 'RESOURCE',
+                  context: {
+                    curriculum: '8-4-4 Curriculum',
+                    grade: 'Form 4',
+                    subject: 'Mathematics',
+                  },
+                },
+                {
+                  text: 'Form 4 Physics',
+                  type: 'CURRICULUM_TOPIC',
+                },
+              ],
+              meta: { count: 2, query: 'kcse math', fallbackUsed: false },
+            }),
+          });
+        });
+
+        expect(liveRegion!.textContent).toBe('2 search suggestions available.');
+
+        const options = screen.getAllByRole('option');
+        expect(options).toHaveLength(2);
+        for (const opt of options) {
+          expect(opt.className).toContain('min-h-11');
+          expect(opt.className).toContain('flex-col');
+          expect(opt.className).toContain('sm:flex-row');
+        }
+
+        // Suggestion text wraps naturally on narrow screens (break-words, no truncate)
+        const firstTitle = screen.getByText(
+          'KCSE Mathematics Paper 1 Comprehensive Marking Scheme Guide',
+        );
+        expect(firstTitle.className).toContain('break-words');
+        expect(firstTitle.className).not.toContain('truncate');
+
+        // Keyboard highlight adds visible inset ring alongside aria-selected
+        fireEvent.keyDown(input, { key: 'ArrowDown' });
+        const highlightedOption = screen.getAllByRole('option')[0];
+        expect(highlightedOption).toHaveAttribute('aria-selected', 'true');
+        expect(highlightedOption.className).toContain('ring-2');
+        expect(highlightedOption.className).toContain('ring-inset');
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
       }
-
-      // Suggestion text wraps naturally on narrow screens (break-words, no truncate)
-      const firstTitle = screen.getByText(
-        'KCSE Mathematics Paper 1 Comprehensive Marking Scheme Guide',
-      );
-      expect(firstTitle.className).toContain('break-words');
-      expect(firstTitle.className).not.toContain('truncate');
-
-      // Keyboard highlight adds visible inset ring alongside aria-selected
-      fireEvent.keyDown(input, { key: 'ArrowDown' });
-      const highlightedOption = screen.getAllByRole('option')[0];
-      expect(highlightedOption).toHaveAttribute('aria-selected', 'true');
-      expect(highlightedOption.className).toContain('ring-2');
-      expect(highlightedOption.className).toContain('ring-inset');
-
-      vi.useRealTimers();
-      vi.unstubAllGlobals();
     });
 
     it('keeps PillarGrid Phase 1 8-item cap & catalogue links while wrapping headers cleanly without select-none', () => {

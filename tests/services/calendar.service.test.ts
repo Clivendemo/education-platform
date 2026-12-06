@@ -21,6 +21,7 @@ import {
   CalendarNotFoundError,
   CalendarEventNotFoundError,
   ExpiredSessionError,
+  CalendarExportExpiredError,
   InvalidCalendarIdentifierError,
   CalendarError,
 } from '../../src/services/calendar/calendar.interface.js';
@@ -84,7 +85,7 @@ describe.skipIf(!isDbAvailable)('Calendar Service Unit & Functional Tests', () =
       createdCalendarIds.push(cal.id);
 
       expect(cal.calendarScope).toBe('ANONYMOUS_SESSION');
-      expect(cal.sessionId).toBe(sessionId);
+      expect(cal.sessionId).toBeNull();
       expect(cal.expiresAt).toBeDefined();
 
       const timeDiff = cal.expiresAt!.getTime() - Date.now();
@@ -103,6 +104,46 @@ describe.skipIf(!isDbAvailable)('Calendar Service Unit & Functional Tests', () =
 
       expect(cal2.id).toBe(cal1.id);
       expect(cal2.expiresAt!.getTime()).toBeGreaterThanOrEqual(cal1.expiresAt!.getTime());
+    });
+
+    it('throws ExpiredSessionError when attempting to access an already-expired or ARCHIVED anonymous session', async () => {
+      const expiredSessionId = `expired-session-${Date.now()}`;
+      const [expiredRow] = await withDbRetry(async () =>
+        db
+          .insert(calendars)
+          .values({
+            name: 'Expired Guest Calendar',
+            calendarScope: 'ANONYMOUS_SESSION',
+            sessionId: expiredSessionId,
+            status: 'ACTIVE',
+            expiresAt: new Date(Date.now() - 60_000),
+          })
+          .returning(),
+      );
+      createdCalendarIds.push(expiredRow.id);
+
+      await expect(
+        calendarService.getOrCreateAnonymousCalendar(expiredSessionId),
+      ).rejects.toThrow(ExpiredSessionError);
+
+      const archivedSessionId = `archived-session-${Date.now()}`;
+      const [archivedRow] = await withDbRetry(async () =>
+        db
+          .insert(calendars)
+          .values({
+            name: 'Archived Guest Calendar',
+            calendarScope: 'ANONYMOUS_SESSION',
+            sessionId: archivedSessionId,
+            status: 'ARCHIVED',
+            expiresAt: new Date(Date.now() + 3_600_000),
+          })
+          .returning(),
+      );
+      createdCalendarIds.push(archivedRow.id);
+
+      await expect(
+        calendarService.getOrCreateAnonymousCalendar(archivedSessionId),
+      ).rejects.toThrow(ExpiredSessionError);
     });
   });
 
@@ -1358,6 +1399,205 @@ describe('Calendar Service Official Filtering & Security Unit Tests (Mocked DB)'
     expect(updated.allDay).toBe(true);
     expect(updated.startTime).toBeNull();
   });
+
+  it('WP3-1 & WP3-4: enforces resolveAndAuthorizeCalendar archived/expired/missing-expiry (410) vs ownership (403) and distinguishes export-link expiry', async () => {
+    const ownerSessionId = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const otherSessionId = 'bbbbbbbb-2222-4222-8222-222222222222';
+    const anonCalId = 'cccccccc-3333-4333-8333-333333333333';
+    const anonEventId = 'dddddddd-4444-4444-8444-444444444444';
+    const anonExportId = 'eeeeeeee-5555-4555-8555-555555555555';
+    const mockStorage = new MemoryStorageProvider();
+
+    const makeAnonEventRow = () => ({
+      event: {
+        id: anonEventId,
+        calendarId: anonCalId,
+        eventTypeId: personalTypeId,
+        title: 'Guest Study Block',
+        description: null,
+        startDate: '2026-07-01',
+        endDate: null,
+        startTime: null,
+        endTime: null,
+        allDay: true,
+        location: null,
+        sourceType: 'USER',
+        sourceId: null,
+        visibility: 'PRIVATE',
+        status: 'ACTIVE',
+        recurrenceRuleId: null,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: null,
+        updatedBy: null,
+      },
+      eventType: { name: 'Personal', slug: 'personal' },
+    });
+
+    const makeAnonCalendarRow = (overrides: Record<string, unknown> = {}) => ({
+      calendar: {
+        ...basePrimaryCal,
+        id: anonCalId,
+        calendarScope: 'ANONYMOUS_SESSION',
+        countryId: null,
+        curriculumId: null,
+        educationLevelId: null,
+        userId: null,
+        sessionId: ownerSessionId,
+        status: 'ACTIVE',
+        expiresAt: new Date(now.getTime() + 60_000),
+        ...overrides,
+      },
+      countryStatus: null,
+    });
+
+    // 1. Matching ARCHIVED anonymous session -> 410 CALENDAR_SESSION_EXPIRED (update, delete, getExport)
+    for (const op of ['update', 'delete', 'export'] as const) {
+      const db = createMockDb({
+        selectQueue:
+          op === 'export'
+            ? [
+                [
+                  {
+                    id: anonExportId,
+                    calendarId: anonCalId,
+                    exportType: 'PDF',
+                    status: 'COMPLETED',
+                    storageKey: 'calendar-exports/anon.pdf',
+                    expiresAt: new Date(now.getTime() + 60_000),
+                  },
+                ],
+                [makeAnonCalendarRow({ status: 'ARCHIVED' })],
+              ]
+            : [[makeAnonEventRow()], [makeAnonCalendarRow({ status: 'ARCHIVED' })]],
+      });
+      const svc = new CalendarService({ db, storageProvider: mockStorage });
+      const act =
+        op === 'update'
+          ? svc.updateEvent({ isAuthenticated: false, sessionId: ownerSessionId }, anonEventId, {
+              title: 'Updated',
+            })
+          : op === 'delete'
+            ? svc.deleteEvent({ isAuthenticated: false, sessionId: ownerSessionId }, anonEventId)
+            : svc.getExport({ isAuthenticated: false, sessionId: ownerSessionId }, anonExportId);
+      const err = await act.catch((e) => e);
+      expect(err).toBeInstanceOf(ExpiredSessionError);
+      expect(err.statusCode).toBe(410);
+      expect(err.code).toBe('CALENDAR_SESSION_EXPIRED');
+    }
+
+    // 2. Matching expired anonymous session -> 410 CALENDAR_SESSION_EXPIRED
+    const expiredDb = createMockDb({
+      selectQueue: [
+        [makeAnonEventRow()],
+        [makeAnonCalendarRow({ expiresAt: new Date(now.getTime() - 1_000) })],
+      ],
+    });
+    const expiredSvc = new CalendarService({ db: expiredDb, storageProvider: mockStorage });
+    const expiredErr = await expiredSvc
+      .deleteEvent({ isAuthenticated: false, sessionId: ownerSessionId }, anonEventId)
+      .catch((e) => e);
+    expect(expiredErr).toBeInstanceOf(ExpiredSessionError);
+    expect(expiredErr.statusCode).toBe(410);
+    expect(expiredErr.code).toBe('CALENDAR_SESSION_EXPIRED');
+
+    // 3. Matching anonymous session with missing expiresAt -> 410 CALENDAR_SESSION_EXPIRED
+    const noExpiryDb = createMockDb({
+      selectQueue: [[makeAnonEventRow()], [makeAnonCalendarRow({ expiresAt: null })]],
+    });
+    const noExpirySvc = new CalendarService({ db: noExpiryDb, storageProvider: mockStorage });
+    const noExpiryErr = await noExpirySvc
+      .updateEvent({ isAuthenticated: false, sessionId: ownerSessionId }, anonEventId, {
+        title: 'Updated',
+      })
+      .catch((e) => e);
+    expect(noExpiryErr).toBeInstanceOf(ExpiredSessionError);
+    expect(noExpiryErr.statusCode).toBe(410);
+    expect(noExpiryErr.code).toBe('CALENDAR_SESSION_EXPIRED');
+
+    // 4. Missing or mismatched ownership returns 403 UNAUTHORIZED_CALENDAR_ACCESS (even if ARCHIVED)
+    for (const ctx of [
+      { isAuthenticated: false },
+      { isAuthenticated: false, sessionId: otherSessionId },
+      { isAuthenticated: true, userId: userId1, sessionId: ownerSessionId },
+    ]) {
+      const ownershipDb = createMockDb({
+        selectQueue: [[makeAnonEventRow()], [makeAnonCalendarRow({ status: 'ARCHIVED' })]],
+      });
+      const ownershipSvc = new CalendarService({ db: ownershipDb, storageProvider: mockStorage });
+      const err = await ownershipSvc.deleteEvent(ctx, anonEventId).catch((e) => e);
+      expect(err).toBeInstanceOf(UnauthorizedCalendarAccessError);
+      expect(err.statusCode).toBe(403);
+      expect(err.code).toBe('UNAUTHORIZED_CALENDAR_ACCESS');
+    }
+
+    // 5. Authenticated USER calendar authorization remains unchanged (403 on wrong user / archived user cal)
+    const userOwnedEvent = {
+      event: { ...makeAnonEventRow().event, calendarId: userCalId },
+      eventType: { name: 'Personal', slug: 'personal' },
+    };
+    const activeUserCal = {
+      calendar: {
+        ...basePrimaryCal,
+        id: userCalId,
+        calendarScope: 'USER',
+        countryId: null,
+        userId: userId1,
+        sessionId: null,
+        status: 'ACTIVE',
+        expiresAt: null,
+      },
+      countryStatus: null,
+    };
+    const userOkDb = createMockDb({
+      selectQueue: [[userOwnedEvent], [activeUserCal]],
+    });
+    const userOkSvc = new CalendarService({ db: userOkDb, storageProvider: mockStorage });
+    await expect(
+      userOkSvc.deleteEvent({ isAuthenticated: true, userId: userId1 }, anonEventId),
+    ).resolves.toBeUndefined();
+
+    const userArchivedDb = createMockDb({
+      selectQueue: [
+        [userOwnedEvent],
+        [{ ...activeUserCal, calendar: { ...activeUserCal.calendar, status: 'ARCHIVED' } }],
+      ],
+    });
+    const userArchivedSvc = new CalendarService({ db: userArchivedDb, storageProvider: mockStorage });
+    const userArchivedErr = await userArchivedSvc
+      .deleteEvent({ isAuthenticated: true, userId: userId1 }, anonEventId)
+      .catch((e) => e);
+    expect(userArchivedErr).toBeInstanceOf(UnauthorizedCalendarAccessError);
+    expect(userArchivedErr.statusCode).toBe(403);
+
+    // 6. getExport classifies expired export link on active session as 410 CALENDAR_EXPORT_EXPIRED (subclass of ExpiredSessionError)
+    const exportLinkExpiredDb = createMockDb({
+      selectQueue: [
+        [
+          {
+            id: anonExportId,
+            calendarId: anonCalId,
+            exportType: 'PDF',
+            status: 'COMPLETED',
+            storageKey: 'calendar-exports/expired.pdf',
+            expiresAt: new Date(now.getTime() - 1_000),
+          },
+        ],
+        [makeAnonCalendarRow()],
+      ],
+    });
+    const exportLinkExpiredSvc = new CalendarService({
+      db: exportLinkExpiredDb,
+      storageProvider: mockStorage,
+    });
+    const exportExpiredErr = await exportLinkExpiredSvc
+      .getExport({ isAuthenticated: false, sessionId: ownerSessionId }, anonExportId)
+      .catch((e) => e);
+    expect(exportExpiredErr).toBeInstanceOf(ExpiredSessionError);
+    expect(exportExpiredErr).toBeInstanceOf(CalendarExportExpiredError);
+    expect(exportExpiredErr.statusCode).toBe(410);
+    expect(exportExpiredErr.code).toBe('CALENDAR_EXPORT_EXPIRED');
+  });
 });
 
 describe('Stage 1A Storage Wiring & PDF Sanitization Unit Tests', () => {
@@ -1481,5 +1721,126 @@ describe('Stage 1A Storage Wiring & PDF Sanitization Unit Tests', () => {
 
     const parsedDoc = await PDFDocument.load(result.buffer);
     expect(parsedDoc.getPageCount()).toBe(1);
+  });
+
+  it('masks sessionId to null and throws ExpiredSessionError for expired or ARCHIVED anonymous sessions (mocked DB)', async () => {
+    const now = new Date();
+    const makeMockDbForRow = (row: Record<string, unknown>) => {
+      const updateSpy = vi.fn(() => ({
+        set: vi.fn(() => ({
+          where: vi.fn(() => ({
+            returning: async () => [row],
+          })),
+        })),
+      }));
+      return {
+        db: {
+          select: vi.fn(() => ({
+            from: vi.fn(() => ({
+              where: vi.fn(() => ({
+                limit: async () => [row],
+              })),
+            })),
+          })),
+          update: updateSpy,
+        } as unknown as AppDatabase,
+        updateSpy,
+      };
+    };
+
+    // 1. Active unexpired row -> updates rolling TTL and masks sessionId to null
+    const activeMock = makeMockDbForRow({
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'My Personal Calendar',
+      description: null,
+      calendarScope: 'ANONYMOUS_SESSION',
+      academicYear: null,
+      countryId: null,
+      curriculumId: null,
+      educationLevelId: null,
+      schoolId: null,
+      userId: null,
+      sessionId: 'secret-raw-session-uuid',
+      status: 'ACTIVE',
+      expiresAt: new Date(now.getTime() + 60_000),
+      createdAt: now,
+      updatedAt: now,
+    });
+    const activeSvc = new CalendarService({ db: activeMock.db });
+    const activeResult = await activeSvc.getOrCreateAnonymousCalendar('secret-raw-session-uuid');
+    expect(activeResult.sessionId).toBeNull();
+    expect(activeMock.updateSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Expired row -> throws ExpiredSessionError without updating/renewing
+    const expiredMock = makeMockDbForRow({
+      id: '22222222-2222-4222-8222-222222222222',
+      name: 'Expired Guest Calendar',
+      description: null,
+      calendarScope: 'ANONYMOUS_SESSION',
+      academicYear: null,
+      countryId: null,
+      curriculumId: null,
+      educationLevelId: null,
+      schoolId: null,
+      userId: null,
+      sessionId: 'expired-session-uuid',
+      status: 'ACTIVE',
+      expiresAt: new Date(now.getTime() - 1_000),
+      createdAt: now,
+      updatedAt: now,
+    });
+    const expiredSvc = new CalendarService({ db: expiredMock.db });
+    await expect(expiredSvc.getOrCreateAnonymousCalendar('expired-session-uuid')).rejects.toThrow(
+      ExpiredSessionError,
+    );
+    expect(expiredMock.updateSpy).not.toHaveBeenCalled();
+
+    // 3. Archived row -> throws ExpiredSessionError without reopening
+    const archivedMock = makeMockDbForRow({
+      id: '33333333-3333-4333-8333-333333333333',
+      name: 'Archived Guest Calendar',
+      description: null,
+      calendarScope: 'ANONYMOUS_SESSION',
+      academicYear: null,
+      countryId: null,
+      curriculumId: null,
+      educationLevelId: null,
+      schoolId: null,
+      userId: null,
+      sessionId: 'archived-session-uuid',
+      status: 'ARCHIVED',
+      expiresAt: new Date(now.getTime() + 60_000),
+      createdAt: now,
+      updatedAt: now,
+    });
+    const archivedSvc = new CalendarService({ db: archivedMock.db });
+    await expect(
+      archivedSvc.getOrCreateAnonymousCalendar('archived-session-uuid'),
+    ).rejects.toThrow(ExpiredSessionError);
+    expect(archivedMock.updateSpy).not.toHaveBeenCalled();
+
+    // 4. Active status with missing expiresAt -> throws ExpiredSessionError without renewing
+    const missingExpiryMock = makeMockDbForRow({
+      id: '44444444-4444-4444-8444-444444444444',
+      name: 'No Expiry Guest Calendar',
+      description: null,
+      calendarScope: 'ANONYMOUS_SESSION',
+      academicYear: null,
+      countryId: null,
+      curriculumId: null,
+      educationLevelId: null,
+      schoolId: null,
+      userId: null,
+      sessionId: 'missing-expiry-session-uuid',
+      status: 'ACTIVE',
+      expiresAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const missingExpirySvc = new CalendarService({ db: missingExpiryMock.db });
+    await expect(
+      missingExpirySvc.getOrCreateAnonymousCalendar('missing-expiry-session-uuid'),
+    ).rejects.toThrow(ExpiredSessionError);
+    expect(missingExpiryMock.updateSpy).not.toHaveBeenCalled();
   });
 });

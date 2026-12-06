@@ -18,9 +18,12 @@ import {
   FileNotAvailableError,
 } from '../../src/services/download.service.js';
 import { MemoryStorageProvider } from '../../src/services/storage/memory-storage-provider.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Free Downloads Database Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Free Downloads Database Integration Tests', () => {
   const memoryStorage = new MemoryStorageProvider('dl-test-bucket');
   const service = new DefaultDownloadService(db, memoryStorage, 300);
 

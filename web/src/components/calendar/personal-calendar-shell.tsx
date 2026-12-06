@@ -108,6 +108,14 @@ function isOfficialCalendarEvent(
   return event.isReadOnly === true || event.sourceType === 'OFFICIAL';
 }
 
+function isAnonymousSessionExpiredError(err: unknown): err is ApiClientError {
+  return (
+    err instanceof ApiClientError &&
+    err.code !== 'CALENDAR_EXPORT_EXPIRED' &&
+    (err.status === 410 || err.code === 'CALENDAR_SESSION_EXPIRED')
+  );
+}
+
 interface PersonalMonthGridCell {
   isoDate: string;
   dayNumber: number;
@@ -180,6 +188,7 @@ export function PersonalCalendarShell({
   const [isLoading, setIsLoading] = useState<boolean>(initialView === null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState<boolean>(false);
+  const [isRecoveringSession, setIsRecoveringSession] = useState<boolean>(false);
   const [authConflict, setAuthConflict] = useState<boolean>(false);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
 
@@ -199,6 +208,7 @@ export function PersonalCalendarShell({
   } | null>(null);
 
   const initSessionInFlightRef = useRef<Promise<void> | null>(null);
+  const freshSessionInFlightRef = useRef<boolean>(false);
   const requestSeqRef = useRef<number>(0);
   const loadedMetadataClientRef = useRef<BrowserApiClient | null>(null);
   const isAuthSignedIn = Boolean(auth?.isAuthenticated);
@@ -292,6 +302,28 @@ export function PersonalCalendarShell({
     [apiClient],
   );
 
+  const handleAnonymousSessionExpired = useCallback(async () => {
+    if (mode !== 'anonymous') {
+      return;
+    }
+
+    try {
+      await apiClient.clearAnonymousCalendarSession();
+    } catch {
+      // Best-effort cookie cleanup; handleStartFreshAnonymousSession also clears before re-init
+    }
+
+    setModalOpen(false);
+    setEditingEvent(null);
+    setModalServerError(null);
+    setConfirmDeleteId(null);
+    setDeletingEventId(null);
+    setActionNotice(null);
+    setErrorMessage(null);
+    setCalendarView(null);
+    setSessionExpired(true);
+  }, [apiClient, mode]);
+
   const fetchCalendarData = useCallback(
     async (signal?: AbortSignal) => {
       if (mode === 'anonymous' && isAuthSignedIn) {
@@ -364,17 +396,8 @@ export function PersonalCalendarShell({
             return;
           }
 
-          if (
-            mode === 'anonymous' &&
-            (err.status === 410 || err.code === 'CALENDAR_SESSION_EXPIRED')
-          ) {
-            try {
-              await apiClient.clearAnonymousCalendarSession();
-            } catch {
-              // Best-effort cleanup
-            }
-            setSessionExpired(true);
-            setCalendarView(null);
+          if (mode === 'anonymous' && isAnonymousSessionExpiredError(err)) {
+            await handleAnonymousSessionExpired();
             return;
           }
 
@@ -393,6 +416,7 @@ export function PersonalCalendarShell({
       activeFilters,
       apiClient,
       ensureAnonymousSessionInitialized,
+      handleAnonymousSessionExpired,
       isAuthSignedIn,
       mode,
     ],
@@ -433,19 +457,56 @@ export function PersonalCalendarShell({
   };
 
   const handleStartFreshAnonymousSession = async () => {
+    if (freshSessionInFlightRef.current) {
+      return;
+    }
+
+    freshSessionInFlightRef.current = true;
+    setIsRecoveringSession(true);
     setSessionExpired(false);
     setIsLoading(true);
     setErrorMessage(null);
+    setActionNotice(null);
+
     try {
-      await ensureAnonymousSessionInitialized();
+      try {
+        await apiClient.clearAnonymousCalendarSession();
+      } catch {
+        // Proceed to initialize; bounded retry below handles one confirmed 410 expiry response
+      }
+
+      try {
+        await ensureAnonymousSessionInitialized();
+      } catch (initErr) {
+        if (!isAnonymousSessionExpiredError(initErr)) {
+          throw initErr;
+        }
+
+        try {
+          await apiClient.clearAnonymousCalendarSession();
+        } catch {
+          // Best-effort second cleanup prior to single bounded retry
+        }
+        await ensureAnonymousSessionInitialized();
+      }
+
       setReloadNonce((prev) => prev + 1);
     } catch (err) {
       setIsLoading(false);
-      setErrorMessage(
-        err instanceof ApiClientError
-          ? err.message
-          : 'Unable to start a new guest calendar session right now.',
-      );
+      if (isAnonymousSessionExpiredError(err)) {
+        setErrorMessage(
+          'Your previous guest calendar session could not be cleared. Refresh the page or clear cookies to start a fresh planning session.',
+        );
+      } else {
+        setErrorMessage(
+          err instanceof ApiClientError
+            ? err.message
+            : 'Unable to start a new guest calendar session right now.',
+        );
+      }
+    } finally {
+      freshSessionInFlightRef.current = false;
+      setIsRecoveringSession(false);
     }
   };
 
@@ -486,6 +547,10 @@ export function PersonalCalendarShell({
       });
       setReloadNonce((prev) => prev + 1);
     } catch (err) {
+      if (mode === 'anonymous' && isAnonymousSessionExpiredError(err)) {
+        await handleAnonymousSessionExpired();
+        return;
+      }
       setModalServerError(
         err instanceof ApiClientError
           ? err.message
@@ -516,6 +581,10 @@ export function PersonalCalendarShell({
       });
       setReloadNonce((prev) => prev + 1);
     } catch (err) {
+      if (mode === 'anonymous' && isAnonymousSessionExpiredError(err)) {
+        await handleAnonymousSessionExpired();
+        return;
+      }
       setModalServerError(
         err instanceof ApiClientError
           ? err.message
@@ -548,6 +617,10 @@ export function PersonalCalendarShell({
       });
       setReloadNonce((prev) => prev + 1);
     } catch (err) {
+      if (mode === 'anonymous' && isAnonymousSessionExpiredError(err)) {
+        await handleAnonymousSessionExpired();
+        return;
+      }
       setActionNotice({
         tone: 'error',
         title: 'Could not delete event',
@@ -840,7 +913,11 @@ export function PersonalCalendarShell({
               Your temporary guest calendar session expired after inactivity. Start a fresh guest
               planning session to add new personal events.
             </p>
-            <Button variant="primary" onClick={() => void handleStartFreshAnonymousSession()}>
+            <Button
+              variant="primary"
+              disabled={isRecoveringSession}
+              onClick={() => void handleStartFreshAnonymousSession()}
+            >
               Start New Planning Session
             </Button>
           </div>
@@ -1189,6 +1266,9 @@ export function PersonalCalendarShell({
             activeFilters={activeFilters}
             monthLabel={monthLabel}
             apiClient={apiClient}
+            onAnonymousSessionExpired={
+              mode === 'anonymous' ? handleAnonymousSessionExpired : undefined
+            }
           />
         </>
       ) : null}

@@ -11,9 +11,12 @@ import {
   educationUpdateResources,
 } from '../../src/db/schemas.js';
 import { seedEducationUpdateCategories } from '../../src/db/seeds/education-updates-categories.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Prompt 23: Database Schema & Constraints Integration', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Prompt 23: Database Schema & Constraints Integration', () => {
   let kenyaId: string;
   let curriculumId: string;
   let resourceId: string;

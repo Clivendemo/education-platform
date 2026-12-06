@@ -7,9 +7,10 @@ import { users } from '../../src/db/schemas.js';
 import { DefaultAuthService, SESSION_COOKIE_NAME } from '../../src/services/auth.service.js';
 import { DefaultRbacService } from '../../src/services/rbac.service.js';
 import { seedRolesAndPermissions } from '../../src/db/seeds/roles-permissions.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)('RBAC HTTP Route Authorization Integration Tests', () => {
   const authService = new DefaultAuthService(db);

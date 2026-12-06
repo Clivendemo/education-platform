@@ -16,9 +16,12 @@ import { contributorService } from '../../src/services/contributor.service.js';
 import { seedRolesAndPermissions } from '../../src/db/seeds/roles-permissions.js';
 import { buildApp } from '../../src/app.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Contributor System HTTP Route Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Contributor System HTTP Route Integration Tests', () => {
   const authService = new DefaultAuthService(db);
   const rbacService = new DefaultRbacService(db);
   const app = enableTestCsrfAutoInject(

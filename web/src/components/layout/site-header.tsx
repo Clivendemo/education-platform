@@ -6,6 +6,7 @@ import { UserNav } from '@/components/auth/user-nav';
 import { ElimuPinLogo } from '@/components/brand/elimupin-logo';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/lib/auth/auth-context';
+import { useNotificationUnreadIndicator } from '@/lib/learner/notification-unread-context';
 import { useTheme } from '@/providers/theme-provider';
 
 const PRIMARY_NAV_ITEMS = [
@@ -18,7 +19,8 @@ const PRIMARY_NAV_ITEMS = [
 
 export function SiteHeader() {
   const { theme, toggleTheme } = useTheme();
-  const { isAuthenticated } = useAuth();
+  const { user, isAuthenticated } = useAuth();
+  const unreadCount = useNotificationUnreadIndicator(Boolean(isAuthenticated && user?.id));
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
@@ -119,7 +121,7 @@ export function SiteHeader() {
                     onClick={() => setMobileOpen(false)}
                     className="flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold whitespace-nowrap text-[var(--status-ok-text)] hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                   >
-                    Learner Dashboard
+                    Dashboard
                   </Link>
                 </li>
                 <li>
@@ -146,7 +148,7 @@ export function SiteHeader() {
                     onClick={() => setMobileOpen(false)}
                     className="flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold whitespace-nowrap text-[var(--status-ok-text)] hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                   >
-                    My Library
+                    Saved Library
                   </Link>
                 </li>
                 <li>
@@ -156,6 +158,27 @@ export function SiteHeader() {
                     className="flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold whitespace-nowrap text-[var(--status-ok-text)] hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
                   >
                     My Term Calendar
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    href="/dashboard/notifications"
+                    onClick={() => setMobileOpen(false)}
+                    className="flex min-h-11 items-center justify-between gap-2 rounded-lg px-3 text-sm font-semibold whitespace-nowrap text-[var(--status-ok-text)] hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                  >
+                    <span>Notifications</span>
+                    {unreadCount !== null && unreadCount > 0 ? (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          data-testid="mobile-nav-notifications-unread-badge"
+                          className="inline-flex min-w-5 items-center justify-center rounded-md border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-1.5 py-0.5 font-mono-tabular text-[11px] font-bold leading-none text-[var(--status-info-text)]"
+                        >
+                          {unreadCount}
+                        </span>
+                        <span className="sr-only"> ({unreadCount} unread)</span>
+                      </>
+                    ) : null}
                   </Link>
                 </li>
                 <li>

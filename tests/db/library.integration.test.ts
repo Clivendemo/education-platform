@@ -15,9 +15,12 @@ import {
   ResourceVersionNotFoundError,
   ResourceVersionNotEligibleError,
 } from '../../src/services/library.service.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('User Library Neon Database Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('User Library Neon Database Integration Tests', () => {
   const libraryService = new DefaultLibraryService(db);
   const authService = defaultAuthService;
 

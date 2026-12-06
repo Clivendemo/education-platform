@@ -1,10 +1,23 @@
-'use client';
+import 'server-only';
 
-import { useRouter } from 'next/navigation';
-import React, { Suspense, useEffect } from 'react';
+import type { Metadata } from 'next';
+import { redirect } from 'next/navigation';
+import React, { Suspense } from 'react';
 import { LearnerDashboardNav } from '@/components/dashboard/learner-dashboard-nav';
 import { TeacherLibraryShell } from '@/components/library/teacher-library-shell';
-import { useAuth } from '@/lib/auth/auth-context';
+import { getServerAuthenticatedUser } from '@/lib/auth/server-auth';
+
+export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = {
+  title: 'My Saved Library | ElimuPin',
+  description:
+    'Browse, search, and filter your bookmarked Kenyan CBC and KCSE educational resources.',
+  robots: {
+    index: false,
+    follow: false,
+  },
+};
 
 function LibraryPageSkeleton() {
   return (
@@ -18,18 +31,40 @@ function LibraryPageSkeleton() {
   );
 }
 
-export default function TeacherLibraryPage() {
-  const router = useRouter();
-  const { user, isAuthenticated, isLoading } = useAuth();
-
-  useEffect(() => {
-    if (!isLoading && !isAuthenticated) {
-      router.replace('/login?next=%2Fdashboard%2Flibrary');
+function buildReturnPath(
+  basePath: string,
+  rawSearchParams?: Record<string, string | string[] | undefined>,
+): string {
+  if (!rawSearchParams) {
+    return basePath;
+  }
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(rawSearchParams)) {
+    if (typeof value === 'string') {
+      params.append(key, value);
+    } else if (Array.isArray(value)) {
+      for (const entry of value) {
+        params.append(key, entry);
+      }
     }
-  }, [isAuthenticated, isLoading, router]);
+  }
+  const query = params.toString();
+  return query ? `${basePath}?${query}` : basePath;
+}
 
-  if (isLoading || !isAuthenticated || !user) {
-    return <LibraryPageSkeleton />;
+interface TeacherLibraryPageProps {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}
+
+export default async function TeacherLibraryPage({
+  searchParams,
+}: TeacherLibraryPageProps = {}) {
+  const user = await getServerAuthenticatedUser();
+  if (!user) {
+    const resolvedSearchParams = searchParams ? await searchParams : undefined;
+    const returnPath = buildReturnPath('/dashboard/library', resolvedSearchParams);
+    redirect(`/login?next=${encodeURIComponent(returnPath)}`);
+    return null;
   }
 
   return (

@@ -40,11 +40,10 @@ import {
 } from '../../src/services/homepage-gist-preflight.js';
 import { DefaultHomepageService } from '../../src/services/homepage.service.js';
 import { DefaultHomepageAdminService } from '../../src/services/homepage-admin.service.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(
-  process.env.DATABASE_TEST_URL || process.env.DATABASE_URL,
-);
+const isDbAvailable = isTestDatabaseAvailable();
 
 async function expectSqlStateInSavepoint(
   fn: (client: import('pg').PoolClient) => Promise<void>,

@@ -14,9 +14,10 @@ import {
   contributorRevenueRules,
   contributorEarnings,
 } from '../../src/db/schemas.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)('Contributor Finance Database & Schema Integration Tests', () => {
   let testUserId: string;

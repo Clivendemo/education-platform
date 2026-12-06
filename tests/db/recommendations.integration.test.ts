@@ -22,6 +22,10 @@ import {
   RecommendationCacheService,
   resolveDirectListenConnectionString,
 } from '../../src/services/recommendations/recommendation-cache.service.js';
+import {
+  isTestDatabaseAvailable,
+  resolveTestDatabaseUrl,
+} from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
 function getPgErrorCode(err: unknown): string | undefined {
@@ -29,7 +33,7 @@ function getPgErrorCode(err: unknown): string | undefined {
   return e?.code ?? e?.cause?.code;
 }
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)(
   'Prompt 30: Recommendations PostgreSQL Constraints, Triggers & Cache Listener Integration Tests',
@@ -720,7 +724,7 @@ describe.skipIf(!isDbAvailable)(
 
     describe('Suite 8 & 9 (DB): Multi-Table pg_notify Triggers, Rollback Silence & Listener Recovery', () => {
       it('emits rec_invalid notifications on committed mutations, emits zero on rollback, and recovers on listener disconnect', async () => {
-        const connStr = process.env.DATABASE_URL!;
+        const connStr = resolveTestDatabaseUrl()!;
         const directListenConnStr = resolveDirectListenConnectionString(connStr)!;
         const rawSub = new pg.Client({ connectionString: directListenConnStr });
         const receivedPayloads: any[] = [];

@@ -4,8 +4,12 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { validateRedirectDestination } from '@/lib/auth/redirect-validator';
+import {
+  DEFAULT_REDIRECT_FALLBACK,
+  validateRedirectDestination,
+} from '@/lib/auth/redirect-validator';
 import { AuthProvider, useAuth } from '@/lib/auth/auth-context';
+import { RegisterForm } from '@/components/auth/register-form';
 import { BrowserApiClient } from '@/lib/api/browser-client';
 import {
   ApiClientError,
@@ -14,6 +18,7 @@ import {
   type CatalogueResourceItemDto,
 } from '@/lib/api/types';
 import { TeacherProfileForm } from '@/components/profile/teacher-profile-form';
+import { TeacherProfileShell } from '@/components/profile/teacher-profile-shell';
 import { GeographySelector } from '@/components/profile/geography-selector';
 import { SchoolCombobox } from '@/components/profile/school-combobox';
 import { SiteHeader } from '@/components/layout/site-header';
@@ -23,11 +28,15 @@ import { ResourceDetailShell } from '@/components/resource-detail/resource-detai
 import { ThemeProvider } from '@/providers/theme-provider';
 import { resolveSecurityHeaders } from '../../next.config';
 
+const mockNavPush = vi.fn();
+const mockNavReplace = vi.fn();
+const mockNavRefresh = vi.fn();
+
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
-    push: vi.fn(),
-    replace: vi.fn(),
-    refresh: vi.fn(),
+    push: mockNavPush,
+    replace: mockNavReplace,
+    refresh: mockNavRefresh,
   }),
   usePathname: () => '/',
   useSearchParams: () => new URLSearchParams(),
@@ -341,7 +350,7 @@ describe('Phase 5 AuthContext & SiteHeader Reactive Navigation', () => {
     }
 
     // Dashboard links must NEVER be exposed while loading or unauthenticated
-    expect(screen.queryByRole('link', { name: 'My Library' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Saved Library' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Teacher Profile' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Loading account status')).not.toBeInTheDocument();
 
@@ -360,7 +369,7 @@ describe('Phase 5 AuthContext & SiteHeader Reactive Navigation', () => {
 
     expect(screen.getAllByRole('link', { name: 'Sign In' }).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByRole('link', { name: 'Create Account' }).length).toBeGreaterThanOrEqual(2);
-    expect(screen.queryByRole('link', { name: 'My Library' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Saved Library' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Teacher Profile' })).not.toBeInTheDocument();
   });
 
@@ -390,7 +399,7 @@ describe('Phase 5 AuthContext & SiteHeader Reactive Navigation', () => {
 
     // Before hydration completes: guest links visible, dashboard links hidden
     expect(screen.getAllByRole('link', { name: 'Sign In' }).length).toBeGreaterThanOrEqual(2);
-    expect(screen.queryByRole('link', { name: 'My Library' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Saved Library' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Teacher Profile' })).not.toBeInTheDocument();
 
     // Resolve authenticated session
@@ -402,7 +411,7 @@ describe('Phase 5 AuthContext & SiteHeader Reactive Navigation', () => {
       ).toBeInTheDocument();
     });
 
-    const footerLibrary = screen.getByRole('link', { name: 'My Library' });
+    const footerLibrary = screen.getByRole('link', { name: 'Saved Library' });
     const footerProfile = screen.getByRole('link', { name: 'Teacher Profile' });
     expect(footerLibrary).toHaveAttribute('href', '/dashboard/library');
     expect(footerProfile).toHaveAttribute('href', '/dashboard/profile');
@@ -439,7 +448,7 @@ describe('Phase 5 AuthContext & SiteHeader Reactive Navigation', () => {
     expect(mobileSignIn.className).toContain('min-h-11');
     expect(mobileRegister).toHaveAttribute('href', '/register');
     expect(mobileRegister.className).toContain('min-h-11');
-    expect(within(mobileNav).queryByRole('link', { name: 'My Library' })).not.toBeInTheDocument();
+    expect(within(mobileNav).queryByRole('link', { name: 'Saved Library' })).not.toBeInTheDocument();
     expect(within(mobileNav).queryByRole('link', { name: 'Teacher Profile' })).not.toBeInTheDocument();
 
     rerender(
@@ -457,7 +466,7 @@ describe('Phase 5 AuthContext & SiteHeader Reactive Navigation', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Open navigation menu' }));
     const authedMobileNav = screen.getByRole('navigation', { name: 'Mobile navigation' });
-    expect(within(authedMobileNav).getByRole('link', { name: 'My Library' })).toHaveAttribute(
+    expect(within(authedMobileNav).getByRole('link', { name: 'Saved Library' })).toHaveAttribute(
       'href',
       '/dashboard/library',
     );
@@ -474,7 +483,7 @@ describe('Phase 5 AuthContext & SiteHeader Reactive Navigation', () => {
 
     expect(screen.getByRole('link', { name: 'Sign In' })).toHaveAttribute('href', '/login');
     expect(screen.getByRole('link', { name: 'Create Account' })).toHaveAttribute('href', '/register');
-    expect(screen.queryByRole('link', { name: 'My Library' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Saved Library' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Teacher Profile' })).not.toBeInTheDocument();
   });
 });
@@ -874,3 +883,165 @@ describe('WP1 Resource Discovery/Detail Styling Tokens & Security Header Contrac
     }
   });
 });
+
+describe('WP6-7A Registration Redirect Alignment', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('defaults newly registered users without ?next= to /dashboard/profile (distinct from login /dashboard default) while preserving valid explicit ?next=', async () => {
+    expect(DEFAULT_REDIRECT_FALLBACK).toBe('/dashboard/profile');
+
+    const requestMock = vi.fn().mockImplementation(async (apiPath: string) => {
+      if (apiPath === '/auth/register' || apiPath === '/auth/me') {
+        return { user: sampleTeacherUser };
+      }
+      if (apiPath === '/calendar/session/transfer') {
+        return { transferredCalendarId: 'cal-reg', eventCount: 0 };
+      }
+      return {};
+    });
+    const mockApiClient = { request: requestMock } as unknown as BrowserApiClient;
+
+    const { unmount } = render(
+      <AuthProvider apiClient={mockApiClient} initialUser={null} skipInitialFetch>
+        <RegisterForm />
+      </AuthProvider>,
+    );
+
+    await userEvent.type(screen.getByLabelText(/Full name \/ Display name/i), 'Wanjiku Kamau');
+    await userEvent.type(screen.getByLabelText(/Email address/i), 'wanjiku@elimupin.ke');
+    await userEvent.type(screen.getByLabelText(/^Password$/i), 'SecurePass123!');
+    await userEvent.type(screen.getByLabelText(/Confirm password/i), 'SecurePass123!');
+    await userEvent.click(screen.getByRole('button', { name: 'Create Educator Account' }));
+
+    await waitFor(() => {
+      expect(mockNavPush).toHaveBeenCalledWith('/dashboard/profile');
+      expect(mockNavRefresh).toHaveBeenCalled();
+    });
+    expect(mockNavPush).not.toHaveBeenCalledWith('/dashboard');
+    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
+
+    unmount();
+    vi.clearAllMocks();
+
+    render(
+      <AuthProvider apiClient={mockApiClient} initialUser={null} skipInitialFetch>
+        <RegisterForm nextDestination="/dashboard/library?page=2" />
+      </AuthProvider>,
+    );
+
+    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute(
+      'href',
+      '/login?next=%2Fdashboard%2Flibrary%3Fpage%3D2',
+    );
+
+    await userEvent.type(screen.getByLabelText(/Full name \/ Display name/i), 'Wanjiku Kamau');
+    await userEvent.type(screen.getByLabelText(/Email address/i), 'wanjiku@elimupin.ke');
+    await userEvent.type(screen.getByLabelText(/^Password$/i), 'SecurePass123!');
+    await userEvent.type(screen.getByLabelText(/Confirm password/i), 'SecurePass123!');
+    await userEvent.click(screen.getByRole('button', { name: 'Create Educator Account' }));
+
+    await waitFor(() => {
+      expect(mockNavPush).toHaveBeenCalledWith('/dashboard/library?page=2');
+    });
+  });
+});
+
+describe('WP-TW2A TeacherProfileShell Completeness & Discovery Shortcuts', () => {
+  it('renders 5-dimension completeness checklist, switches tabs on incomplete link click, preserves existing summary pills/tabs, and builds safe discovery links', async () => {
+    const incompleteUser: AuthenticatedUserProfile = {
+      ...sampleTeacherUser,
+      displayName: null,
+      phone: '+254700998877',
+      school: null,
+      profileData: {
+        curriculum: 'CBC',
+        selfDeclaredGrades: ['Grade 10', 'Form 4'],
+        selfDeclaredSubjects: ['Advanced Mathematics', 'Kiswahili'],
+        tscNumber: 'TSC-PRIVATE-77',
+        schoolId: null,
+        countyId: null,
+        subCountyId: null,
+        wardId: null,
+        bio: null,
+        title: null,
+        specialization: null,
+      },
+    };
+
+    const requestMock = vi.fn().mockResolvedValue([]);
+    const mockApiClient = { request: requestMock } as unknown as BrowserApiClient;
+
+    render(
+      <AuthProvider apiClient={mockApiClient} initialUser={incompleteUser} skipInitialFetch>
+        <TeacherProfileShell user={incompleteUser} />
+      </AuthProvider>,
+    );
+
+    // Existing summary pills and settings link preserved
+    expect(screen.getByText(/Curriculum:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Grades:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Subjects:/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Account Settings' })).toHaveAttribute(
+      'href',
+      '/dashboard/settings',
+    );
+
+    // Existing 3 profile tabs preserved
+    expect(screen.getByRole('tab', { name: 'Personal Details' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByRole('tab', { name: 'School & Location' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'CBC Specializations' })).toBeInTheDocument();
+
+    // Completeness section: 2 of 5 (Grades + Subjects = 40%); Curriculum focus honest at unconfirmed
+    const completenessSection = screen.getByTestId('profile-completeness-section');
+    expect(screen.getByTestId('profile-completeness-percentage')).toHaveTextContent('40%');
+    expect(within(completenessSection).getByRole('progressbar')).toHaveAttribute(
+      'aria-valuenow',
+      '40',
+    );
+    expect(screen.getByTestId('profile-completeness-checklist').querySelectorAll('li')).toHaveLength(
+      5,
+    );
+    expect(within(completenessSection).getByText('Not explicitly confirmed')).toBeInTheDocument();
+    expect(
+      within(completenessSection).getByText(/Phone number and TSC number are optional, private account details/i),
+    ).toBeInTheDocument();
+    expect(completenessSection.textContent?.toLowerCase()).not.toMatch(
+      /\b(verified|approved|certified|qualified)\b/,
+    );
+
+    // Actionable checklist link switches tab cleanly to School & Location
+    await userEvent.click(within(completenessSection).getByRole('link', { name: 'Add school or bio' }));
+    expect(screen.getByRole('tab', { name: 'School & Location' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+
+    // Discovery shortcuts section: canonical G10 / G10-ADV-MATH + safe fallbacks for Kiswahili and Form 4
+    const discoverySection = screen.getByTestId('profile-discovery-shortcuts');
+    expect(
+      within(discoverySection).getByRole('link', { name: /Browse matching resources/i }),
+    ).toHaveAttribute('href', '/ke/resources?curriculum=CBC&grade=G10&subject=G10-ADV-MATH');
+    expect(
+      within(discoverySection).getByRole('link', { name: /Grade 10 resources/i }),
+    ).toHaveAttribute('href', '/ke/resources?curriculum=CBC&grade=G10');
+    expect(
+      within(discoverySection).getByRole('link', { name: /Form 4 resources/i }),
+    ).toHaveAttribute('href', '/ke/resources?q=Form+4');
+    expect(
+      within(discoverySection).getByRole('link', { name: /Kiswahili resources/i }),
+    ).toHaveAttribute('href', '/ke/resources?q=Kiswahili');
+
+    // No private identifiers leaked into shortcut hrefs
+    for (const link of within(discoverySection).getAllByRole('link')) {
+      const href = link.getAttribute('href') ?? '';
+      expect(href).not.toContain('TSC-PRIVATE-77');
+      expect(href).not.toContain('254700998877');
+    }
+  });
+});
+

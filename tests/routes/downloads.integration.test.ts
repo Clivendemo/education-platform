@@ -18,9 +18,12 @@ import {
 } from '../../src/services/auth.service.js';
 import { DefaultDownloadService } from '../../src/services/download.service.js';
 import { MemoryStorageProvider } from '../../src/services/storage/memory-storage-provider.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Free Downloads HTTP Route Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Free Downloads HTTP Route Integration Tests', () => {
   const memoryStorage = new MemoryStorageProvider('route-dl-bucket');
   const downloadService = new DefaultDownloadService(db, memoryStorage, 300);
   const authService = defaultAuthService;

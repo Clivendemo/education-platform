@@ -180,7 +180,6 @@ describe('ElimuPin Stage 1B: Frontend Calendar API Integration & Transfer Feedba
             {
               data: {
                 calendar: { ...sampleCalendarView.calendar, calendarScope: 'ANONYMOUS_SESSION' },
-                sessionId: 'anon-sess-uuid',
               },
             },
             200,
@@ -280,7 +279,7 @@ describe('ElimuPin Stage 1B: Frontend Calendar API Integration & Transfer Feedba
 
       const sessionInit = await client.initAnonymousCalendarSession();
       expect(sessionInit.calendar.calendarScope).toBe('ANONYMOUS_SESSION');
-      expect(sessionInit.sessionId).toBe('anon-sess-uuid');
+      expect(sessionInit.calendar.sessionId).toBeNull();
 
       const anonView = await client.getAnonymousCalendarSession({
         country: 'ke',

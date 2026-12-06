@@ -1,13 +1,29 @@
-'use client';
-
-import { useSearchParams } from 'next/navigation';
-import React, { Suspense } from 'react';
+import type { Metadata } from 'next';
+import React from 'react';
 import { RegisterForm } from '@/components/auth/register-form';
 import { validateRedirectDestination } from '@/lib/auth/redirect-validator';
 
-function RegisterPageContent() {
-  const searchParams = useSearchParams();
-  const rawNext = searchParams.get('next');
+export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = {
+  title: 'Create Educator Account | ElimuPin',
+  description:
+    'Create an ElimuPin teacher account to set up your Kenyan CBC teaching profile, save resources, and manage term dates.',
+  robots: {
+    index: false,
+    follow: false,
+  },
+};
+
+interface RegisterPageProps {
+  searchParams?: Promise<{ next?: string | string[] }>;
+}
+
+export default async function RegisterPage({ searchParams }: RegisterPageProps = {}) {
+  const resolvedSearchParams = searchParams ? await searchParams : undefined;
+  const rawNext = Array.isArray(resolvedSearchParams?.next)
+    ? resolvedSearchParams.next[0]
+    : resolvedSearchParams?.next;
   const nextDestination = rawNext ? validateRedirectDestination(rawNext) : null;
 
   return (
@@ -28,19 +44,5 @@ function RegisterPageContent() {
         <RegisterForm nextDestination={nextDestination} />
       </div>
     </div>
-  );
-}
-
-export default function RegisterPage() {
-  return (
-    <Suspense
-      fallback={
-        <div className="mx-auto w-full max-w-md px-4 py-16">
-          <div className="h-96 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
-        </div>
-      }
-    >
-      <RegisterPageContent />
-    </Suspense>
   );
 }

@@ -24,6 +24,7 @@ import {
   type UpdateProfileRequestDto,
   type UserProfileResponseDto,
 } from '@/lib/api/types';
+import { NotificationUnreadProvider } from '@/lib/learner/notification-unread-context';
 
 export const CALENDAR_TRANSFER_FEEDBACK_STORAGE_KEY =
   'elimupin.calendar_transfer_feedback';
@@ -633,7 +634,16 @@ export function AuthProvider({
     ],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      <NotificationUnreadProvider
+        activeUserId={user?.id ?? null}
+        apiClient={apiClient}
+      >
+        {children}
+      </NotificationUnreadProvider>
+    </AuthContext.Provider>
+  );
 }
 
 export function useOptionalAuth(): AuthContextValue | null {

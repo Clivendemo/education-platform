@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { CurriculumTaxonomyItem } from '@/lib/api/types';
 
@@ -20,6 +20,40 @@ const CANONICAL_PILLARS = [
   { code: 'teacher_resources', label: 'Teacher Resources' },
 ] as const;
 
+/**
+ * Backend catalogue/search endpoints filter CBC taxonomy strictly by code (case-insensitive)
+ * or UUID. Never emit item.slug ahead of code/id.
+ */
+function getCanonicalTaxonomyValue(item: CurriculumTaxonomyItem): string {
+  const code = typeof item.code === 'string' ? item.code.trim() : '';
+  if (code.length > 0) {
+    return code;
+  }
+  return typeof item.id === 'string' ? item.id.trim() : '';
+}
+
+function matchesTaxonomyParam(
+  item: CurriculumTaxonomyItem,
+  rawParam: string,
+): boolean {
+  const target = rawParam.trim().toLowerCase();
+  if (!target) {
+    return false;
+  }
+  if (typeof item.id === 'string' && item.id.trim().toLowerCase() === target) {
+    return true;
+  }
+  if (typeof item.code === 'string' && item.code.trim().toLowerCase() === target) {
+    return true;
+  }
+  return false;
+}
+
+interface CurriculumVersionItem {
+  id: string;
+  status?: string;
+}
+
 export function DiscoveryFilters({
   country = 'ke',
   className = '',
@@ -37,11 +71,8 @@ export function DiscoveryFilters({
   const activePathway = searchParams.get('pathway') || '';
   const activeSubject = searchParams.get('subject') || '';
   const activeTopic = searchParams.get('topic') || '';
-  const activeSubTopic = searchParams.get('subTopic') || '';
 
   // CBC taxonomy state fetched dynamically from API
-  const [curricula, setCurricula] = useState<CurriculumTaxonomyItem[]>([]);
-  const [selectedCurriculumId, setSelectedCurriculumId] = useState<string>('');
   const [educationLevels, setEducationLevels] = useState<CurriculumTaxonomyItem[]>([]);
   const [selectedLevelId, setSelectedLevelId] = useState<string>('');
   const [grades, setGrades] = useState<CurriculumTaxonomyItem[]>([]);
@@ -51,224 +82,431 @@ export function DiscoveryFilters({
   const [subjects, setSubjects] = useState<CurriculumTaxonomyItem[]>([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
   const [strands, setStrands] = useState<CurriculumTaxonomyItem[]>([]);
-  const [subStrands, setSubStrands] = useState<CurriculumTaxonomyItem[]>([]);
+  const [selectedTopicId, setSelectedTopicId] = useState<string>('');
   const [isTaxonomyLoading, setIsTaxonomyLoading] = useState(false);
 
-  // 1. Fetch Curricula for country
-  useEffect(() => {
-    let active = true;
-    async function loadCurricula() {
-      try {
-        const res = await fetch(`/api/v1/curricula?country=${encodeURIComponent(country)}`);
-        if (!res.ok) return;
-        const json = await res.json();
-        if (active && Array.isArray(json.data)) {
-          setCurricula(json.data);
-          // Auto-select CBC if active or default
-          const defaultCbc = json.data.find(
-            (c: CurriculumTaxonomyItem) =>
-              c.code?.toUpperCase() === 'CBC' ||
-              c.slug?.toLowerCase() === 'cbc' ||
-              c.slug?.toLowerCase() === activeCurriculum.toLowerCase(),
-          );
-          if (defaultCbc) {
-            setSelectedCurriculumId(defaultCbc.id);
-          } else if (json.data.length > 0) {
-            setSelectedCurriculumId(json.data[0].id);
-          }
-        }
-      } catch {
-        // Neutral fallback
-      }
-    }
-    loadCurricula();
-    return () => {
-      active = false;
-    };
-  }, [country, activeCurriculum]);
+  // Per-instance caches to prevent redundant taxonomy calls across filter changes
+  const curriculaCacheRef = useRef<Map<string, CurriculumTaxonomyItem[]>>(new Map());
+  const versionCacheRef = useRef<Map<string, string>>(new Map());
+  const levelsCacheRef = useRef<Map<string, CurriculumTaxonomyItem[]>>(new Map());
+  const gradesCacheRef = useRef<Map<string, CurriculumTaxonomyItem[]>>(new Map());
+  const pathwaysCacheRef = useRef<Map<string, CurriculumTaxonomyItem[]>>(new Map());
+  const gradeSubjectsCacheRef = useRef<Map<string, CurriculumTaxonomyItem[]>>(new Map());
+  const pathwaySubjectsCacheRef = useRef<Map<string, CurriculumTaxonomyItem[]>>(new Map());
+  const topicsCacheRef = useRef<Map<string, CurriculumTaxonomyItem[]>>(new Map());
+  const hydrationSeqRef = useRef<number>(0);
 
-  // 2. Fetch versions -> education levels for curriculum
   useEffect(() => {
-    if (!selectedCurriculumId) return;
-    let active = true;
-    async function loadLevels() {
+    let cancelled = false;
+    const seq = ++hydrationSeqRef.current;
+    const controller = new AbortController();
+
+    const isStale = () => cancelled || hydrationSeqRef.current !== seq;
+
+    async function fetchCachedList<T>(
+      cache: Map<string, T[]>,
+      key: string,
+      url: string,
+    ): Promise<T[]> {
+      const cached = cache.get(key);
+      if (cached) {
+        return cached;
+      }
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) {
+        return [];
+      }
+      const json = await res.json();
+      const rows = Array.isArray(json?.data) ? (json.data as T[]) : [];
+      if (rows.length > 0 || res.ok) {
+        cache.set(key, rows);
+      }
+      return rows;
+    }
+
+    async function getCurriculaForCountry(): Promise<CurriculumTaxonomyItem[]> {
+      return fetchCachedList<CurriculumTaxonomyItem>(
+        curriculaCacheRef.current,
+        country,
+        `/api/v1/curricula?country=${encodeURIComponent(country)}`,
+      );
+    }
+
+    async function getCurrentVersionId(curriculumId: string): Promise<string | null> {
+      const cached = versionCacheRef.current.get(curriculumId);
+      if (cached) {
+        return cached;
+      }
+      const res = await fetch(`/api/v1/curricula/${curriculumId}/versions`, {
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        return null;
+      }
+      const json = await res.json();
+      const versions: CurriculumVersionItem[] = Array.isArray(json?.data) ? json.data : [];
+      const currentVersion =
+        versions.find((v) => v.status === 'CURRENT') || versions[0];
+      if (!currentVersion?.id) {
+        return null;
+      }
+      versionCacheRef.current.set(curriculumId, currentVersion.id);
+      return currentVersion.id;
+    }
+
+    async function getLevels(versionId: string): Promise<CurriculumTaxonomyItem[]> {
+      return fetchCachedList<CurriculumTaxonomyItem>(
+        levelsCacheRef.current,
+        versionId,
+        `/api/v1/curriculum-versions/${versionId}/levels`,
+      );
+    }
+
+    async function getGrades(levelId: string): Promise<CurriculumTaxonomyItem[]> {
+      return fetchCachedList<CurriculumTaxonomyItem>(
+        gradesCacheRef.current,
+        levelId,
+        `/api/v1/education-levels/${levelId}/grades`,
+      );
+    }
+
+    async function getPathways(gradeId: string): Promise<CurriculumTaxonomyItem[]> {
+      return fetchCachedList<CurriculumTaxonomyItem>(
+        pathwaysCacheRef.current,
+        gradeId,
+        `/api/v1/grades/${gradeId}/pathways`,
+      );
+    }
+
+    async function getGradeSubjects(gradeId: string): Promise<CurriculumTaxonomyItem[]> {
+      return fetchCachedList<CurriculumTaxonomyItem>(
+        gradeSubjectsCacheRef.current,
+        gradeId,
+        `/api/v1/grades/${gradeId}/subjects`,
+      );
+    }
+
+    async function getPathwaySubjects(
+      pathwayId: string,
+    ): Promise<CurriculumTaxonomyItem[]> {
+      return fetchCachedList<CurriculumTaxonomyItem>(
+        pathwaySubjectsCacheRef.current,
+        pathwayId,
+        `/api/v1/pathways/${pathwayId}/subjects`,
+      );
+    }
+
+    async function getTopics(subjectId: string): Promise<CurriculumTaxonomyItem[]> {
+      return fetchCachedList<CurriculumTaxonomyItem>(
+        topicsCacheRef.current,
+        subjectId,
+        `/api/v1/subjects/${subjectId}/topics`,
+      );
+    }
+
+    async function hydrateTaxonomy() {
       try {
         setIsTaxonomyLoading(true);
-        // First get version
-        const vRes = await fetch(`/api/v1/curricula/${selectedCurriculumId}/versions`);
-        if (!vRes.ok) return;
-        const vJson = await vRes.json();
-        const versions = vJson.data || [];
-        const currentVersion = versions.find((v: any) => v.status === 'CURRENT') || versions[0];
-        if (!currentVersion) return;
 
-        // Then get education levels
-        const lRes = await fetch(`/api/v1/curriculum-versions/${currentVersion.id}/levels`);
-        if (!lRes.ok) return;
-        const lJson = await lRes.json();
-        if (active && Array.isArray(lJson.data)) {
-          setEducationLevels(lJson.data);
-          const matched = lJson.data.find(
-            (l: CurriculumTaxonomyItem) =>
-              l.code?.toLowerCase() === activeEducationLevel.toLowerCase() ||
-              l.slug?.toLowerCase() === activeEducationLevel.toLowerCase(),
+        const curriculaList = await getCurriculaForCountry();
+        if (isStale()) return;
+
+        const chosenCurriculum =
+          (activeCurriculum
+            ? curriculaList.find((c) => matchesTaxonomyParam(c, activeCurriculum))
+            : undefined) ||
+          curriculaList.find(
+            (c) =>
+              c.code?.toUpperCase() === 'CBC' || c.slug?.toLowerCase() === 'cbc',
+          ) ||
+          curriculaList[0];
+
+        if (!chosenCurriculum?.id) {
+          if (!isStale()) {
+            setEducationLevels([]);
+            setSelectedLevelId('');
+            setGrades([]);
+            setSelectedGradeId('');
+            setPathways([]);
+            setSelectedPathwayId('');
+            setSubjects([]);
+            setSelectedSubjectId('');
+            setStrands([]);
+            setSelectedTopicId('');
+          }
+          return;
+        }
+
+        const versionId = await getCurrentVersionId(chosenCurriculum.id);
+        if (isStale() || !versionId) return;
+
+        const levelsList = await getLevels(versionId);
+        if (isStale()) return;
+
+        let nextLevelId = '';
+        let nextGrades: CurriculumTaxonomyItem[] = [];
+        let nextGradeId = '';
+        let nextPathways: CurriculumTaxonomyItem[] = [];
+        let nextPathwayId = '';
+        let nextSubjects: CurriculumTaxonomyItem[] = [];
+        let nextSubjectId = '';
+        let nextStrands: CurriculumTaxonomyItem[] = [];
+        let nextTopicId = '';
+
+        if (activeEducationLevel) {
+          // Parent educationLevel explicitly constrains valid child selections
+          const matchedLevel = levelsList.find((l) =>
+            matchesTaxonomyParam(l, activeEducationLevel),
           );
-          if (matched) {
-            setSelectedLevelId(matched.id);
+          if (matchedLevel) {
+            nextLevelId = matchedLevel.id;
+            nextGrades = await getGrades(matchedLevel.id);
+            if (isStale()) return;
+
+            if (activeGrade) {
+              const matchedGrade = nextGrades.find((g) =>
+                matchesTaxonomyParam(g, activeGrade),
+              );
+              if (matchedGrade) {
+                nextGradeId = matchedGrade.id;
+              }
+            } else if (activePathway) {
+              for (const candidateGrade of nextGrades) {
+                const candidatePathways = await getPathways(candidateGrade.id);
+                if (isStale()) return;
+                const matchedPathway = candidatePathways.find((p) =>
+                  matchesTaxonomyParam(p, activePathway),
+                );
+                if (matchedPathway) {
+                  nextGradeId = candidateGrade.id;
+                  nextPathways = candidatePathways;
+                  nextPathwayId = matchedPathway.id;
+                  break;
+                }
+              }
+            } else if (activeSubject) {
+              for (const candidateGrade of nextGrades) {
+                const candidateSubjects = await getGradeSubjects(candidateGrade.id);
+                if (isStale()) return;
+                if (
+                  candidateSubjects.some((s) =>
+                    matchesTaxonomyParam(s, activeSubject),
+                  )
+                ) {
+                  nextGradeId = candidateGrade.id;
+                  nextSubjects = candidateSubjects;
+                  break;
+                }
+                const candidatePathways = await getPathways(candidateGrade.id);
+                if (isStale()) return;
+                for (const candidatePathway of candidatePathways) {
+                  const pSubjects = await getPathwaySubjects(candidatePathway.id);
+                  if (isStale()) return;
+                  if (pSubjects.some((s) => matchesTaxonomyParam(s, activeSubject))) {
+                    nextGradeId = candidateGrade.id;
+                    nextPathways = candidatePathways;
+                    nextPathwayId = candidatePathway.id;
+                    nextSubjects = pSubjects;
+                    break;
+                  }
+                }
+                if (nextGradeId) break;
+              }
+            }
+          }
+        } else if (activeGrade) {
+          // Deep link starting at grade without educationLevel
+          for (const lvl of levelsList) {
+            const lvlGrades = await getGrades(lvl.id);
+            if (isStale()) return;
+            const matchedGrade = lvlGrades.find((g) =>
+              matchesTaxonomyParam(g, activeGrade),
+            );
+            if (matchedGrade) {
+              nextLevelId = lvl.id;
+              nextGrades = lvlGrades;
+              nextGradeId = matchedGrade.id;
+              break;
+            }
+          }
+        } else if (activePathway) {
+          // Deep link starting at pathway without educationLevel or grade
+          for (const lvl of levelsList) {
+            const lvlGrades = await getGrades(lvl.id);
+            if (isStale()) return;
+            for (const candidateGrade of lvlGrades) {
+              const candidatePathways = await getPathways(candidateGrade.id);
+              if (isStale()) return;
+              const matchedPathway = candidatePathways.find((p) =>
+                matchesTaxonomyParam(p, activePathway),
+              );
+              if (matchedPathway) {
+                nextLevelId = lvl.id;
+                nextGrades = lvlGrades;
+                nextGradeId = candidateGrade.id;
+                nextPathways = candidatePathways;
+                nextPathwayId = matchedPathway.id;
+                break;
+              }
+            }
+            if (nextGradeId) break;
+          }
+        } else if (activeSubject) {
+          // Deep link starting at subject (e.g. shortcut card) without parent params
+          for (const lvl of levelsList) {
+            const lvlGrades = await getGrades(lvl.id);
+            if (isStale()) return;
+            for (const candidateGrade of lvlGrades) {
+              const candidateSubjects = await getGradeSubjects(candidateGrade.id);
+              if (isStale()) return;
+              if (
+                candidateSubjects.some((s) =>
+                  matchesTaxonomyParam(s, activeSubject),
+                )
+              ) {
+                nextLevelId = lvl.id;
+                nextGrades = lvlGrades;
+                nextGradeId = candidateGrade.id;
+                nextSubjects = candidateSubjects;
+                break;
+              }
+              const candidatePathways = await getPathways(candidateGrade.id);
+              if (isStale()) return;
+              for (const candidatePathway of candidatePathways) {
+                const pSubjects = await getPathwaySubjects(candidatePathway.id);
+                if (isStale()) return;
+                if (pSubjects.some((s) => matchesTaxonomyParam(s, activeSubject))) {
+                  nextLevelId = lvl.id;
+                  nextGrades = lvlGrades;
+                  nextGradeId = candidateGrade.id;
+                  nextPathways = candidatePathways;
+                  nextPathwayId = candidatePathway.id;
+                  nextSubjects = pSubjects;
+                  break;
+                }
+              }
+              if (nextGradeId) break;
+            }
+            if (nextGradeId) break;
           }
         }
+
+        // Hydrate pathways & subjects for the resolved grade
+        if (nextGradeId) {
+          const [loadedPathways, loadedGradeSubjects] = await Promise.all([
+            nextPathways.length > 0 ? Promise.resolve(nextPathways) : getPathways(nextGradeId),
+            nextSubjects.length > 0
+              ? Promise.resolve(nextSubjects)
+              : getGradeSubjects(nextGradeId),
+          ]);
+          if (isStale()) return;
+
+          nextPathways = loadedPathways;
+          nextSubjects = loadedGradeSubjects;
+
+          if (activePathway) {
+            const matchedPathway = nextPathways.find((p) =>
+              matchesTaxonomyParam(p, activePathway),
+            );
+            if (matchedPathway) {
+              nextPathwayId = matchedPathway.id;
+              const pSubjects = await getPathwaySubjects(matchedPathway.id);
+              if (isStale()) return;
+              if (pSubjects.length > 0) {
+                nextSubjects = pSubjects;
+              }
+            } else {
+              // Explicitly incompatible pathway does not match child subject
+              nextPathwayId = '';
+              nextSubjects = [];
+            }
+          } else if (nextPathwayId) {
+            const pSubjects = await getPathwaySubjects(nextPathwayId);
+            if (isStale()) return;
+            if (pSubjects.length > 0) {
+              nextSubjects = pSubjects;
+            }
+          }
+
+          if (activeSubject && (!activePathway || nextPathwayId)) {
+            let matchedSubject = nextSubjects.find((s) =>
+              matchesTaxonomyParam(s, activeSubject),
+            );
+            // If grade had pathways and activePathway wasn't given, check pathway subjects
+            if (!matchedSubject && !activePathway && nextPathways.length > 0) {
+              for (const p of nextPathways) {
+                const pSubjects = await getPathwaySubjects(p.id);
+                if (isStale()) return;
+                const foundInPathway = pSubjects.find((s) =>
+                  matchesTaxonomyParam(s, activeSubject),
+                );
+                if (foundInPathway) {
+                  nextPathwayId = p.id;
+                  nextSubjects = pSubjects;
+                  matchedSubject = foundInPathway;
+                  break;
+                }
+              }
+            }
+            if (matchedSubject) {
+              nextSubjectId = matchedSubject.id;
+            }
+          }
+        }
+
+        // Hydrate top-level strands for resolved subject
+        if (nextSubjectId) {
+          const allTopics = await getTopics(nextSubjectId);
+          if (isStale()) return;
+          nextStrands = allTopics.filter((t) => !t.parentId);
+          if (activeTopic) {
+            const matchedTopic = nextStrands.find((t) =>
+              matchesTaxonomyParam(t, activeTopic),
+            );
+            if (matchedTopic) {
+              nextTopicId = matchedTopic.id;
+            }
+          }
+        }
+
+        if (!isStale()) {
+          setEducationLevels(levelsList);
+          setSelectedLevelId(nextLevelId);
+          setGrades(nextGrades);
+          setSelectedGradeId(nextGradeId);
+          setPathways(nextPathways);
+          setSelectedPathwayId(nextPathwayId);
+          setSubjects(nextSubjects);
+          setSelectedSubjectId(nextSubjectId);
+          setStrands(nextStrands);
+          setSelectedTopicId(nextTopicId);
+        }
       } catch {
-        // Neutral fallback
+        // Ignore aborts and degrade neutrally on upstream errors
       } finally {
-        if (active) setIsTaxonomyLoading(false);
+        if (!isStale()) {
+          setIsTaxonomyLoading(false);
+        }
       }
     }
-    loadLevels();
+
+    hydrateTaxonomy();
+
     return () => {
-      active = false;
+      cancelled = true;
+      controller.abort();
     };
-  }, [selectedCurriculumId, activeEducationLevel]);
+  }, [
+    country,
+    activeCurriculum,
+    activeEducationLevel,
+    activeGrade,
+    activePathway,
+    activeSubject,
+    activeTopic,
+  ]);
 
-  // 3. Fetch grades for education level
-  useEffect(() => {
-    if (!selectedLevelId) {
-      setGrades([]);
-      return;
-    }
-    let active = true;
-    async function loadGrades() {
-      try {
-        const res = await fetch(`/api/v1/education-levels/${selectedLevelId}/grades`);
-        if (!res.ok) return;
-        const json = await res.json();
-        if (active && Array.isArray(json.data)) {
-          setGrades(json.data);
-          const matched = json.data.find(
-            (g: CurriculumTaxonomyItem) =>
-              g.code?.toLowerCase() === activeGrade.toLowerCase() ||
-              g.slug?.toLowerCase() === activeGrade.toLowerCase(),
-          );
-          if (matched) {
-            setSelectedGradeId(matched.id);
-          }
-        }
-      } catch {
-        // Neutral fallback
-      }
-    }
-    loadGrades();
-    return () => {
-      active = false;
-    };
-  }, [selectedLevelId, activeGrade]);
-
-  // 4. Fetch pathways & subjects for grade
-  useEffect(() => {
-    if (!selectedGradeId) {
-      setPathways([]);
-      setSubjects([]);
-      return;
-    }
-    let active = true;
-    async function loadGradeData() {
-      try {
-        // Check pathways
-        const pRes = await fetch(`/api/v1/grades/${selectedGradeId}/pathways`);
-        if (pRes.ok) {
-          const pJson = await pRes.json();
-          if (active && Array.isArray(pJson.data)) {
-            setPathways(pJson.data);
-            const matchedP = pJson.data.find(
-              (p: CurriculumTaxonomyItem) =>
-                p.code?.toLowerCase() === activePathway.toLowerCase() ||
-                p.slug?.toLowerCase() === activePathway.toLowerCase(),
-            );
-            if (matchedP) {
-              setSelectedPathwayId(matchedP.id);
-            }
-          }
-        }
-
-        // Check subjects
-        const sRes = await fetch(`/api/v1/grades/${selectedGradeId}/subjects`);
-        if (sRes.ok) {
-          const sJson = await sRes.json();
-          if (active && Array.isArray(sJson.data)) {
-            setSubjects(sJson.data);
-            const matchedS = sJson.data.find(
-              (s: CurriculumTaxonomyItem) =>
-                s.code?.toLowerCase() === activeSubject.toLowerCase() ||
-                s.slug?.toLowerCase() === activeSubject.toLowerCase(),
-            );
-            if (matchedS) {
-              setSelectedSubjectId(matchedS.id);
-            }
-          }
-        }
-      } catch {
-        // Neutral fallback
-      }
-    }
-    loadGradeData();
-    return () => {
-      active = false;
-    };
-  }, [selectedGradeId, activePathway, activeSubject]);
-
-  // 5. If pathway selected, load pathway-specific subjects
-  useEffect(() => {
-    if (!selectedPathwayId) return;
-    let active = true;
-    async function loadPathwaySubjects() {
-      try {
-        const res = await fetch(`/api/v1/pathways/${selectedPathwayId}/subjects`);
-        if (!res.ok) return;
-        const json = await res.json();
-        if (active && Array.isArray(json.data) && json.data.length > 0) {
-          setSubjects(json.data);
-        }
-      } catch {
-        // Neutral fallback
-      }
-    }
-    loadPathwaySubjects();
-    return () => {
-      active = false;
-    };
-  }, [selectedPathwayId]);
-
-  // 6. Load topics (Strands & Sub-strands) for subject
-  useEffect(() => {
-    if (!selectedSubjectId) {
-      setStrands([]);
-      setSubStrands([]);
-      return;
-    }
-    let active = true;
-    async function loadTopics() {
-      try {
-        const res = await fetch(`/api/v1/subjects/${selectedSubjectId}/topics`);
-        if (!res.ok) return;
-        const json = await res.json();
-        if (active && Array.isArray(json.data)) {
-          // Strands: parentId === null
-          const topLevel = json.data.filter((t: CurriculumTaxonomyItem) => !t.parentId);
-          // Sub-strands: parentId !== null
-          const childLevel = json.data.filter((t: CurriculumTaxonomyItem) => Boolean(t.parentId));
-          setStrands(topLevel);
-          setSubStrands(childLevel);
-        }
-      } catch {
-        // Neutral fallback
-      }
-    }
-    loadTopics();
-    return () => {
-      active = false;
-    };
-  }, [selectedSubjectId]);
-
-  // Helper to update URL params
+  // Helper to update URL params cleanly while resetting pagination
   const updateQueryParam = (updates: Record<string, string | null>) => {
     const params = new URLSearchParams(searchParams.toString());
     for (const [key, val] of Object.entries(updates)) {
@@ -278,7 +516,6 @@ export function DiscoveryFilters({
         params.set(key, val);
       }
     }
-    // Always reset page to 1 on filter update
     params.delete('page');
 
     const qs = params.toString();
@@ -301,12 +538,13 @@ export function DiscoveryFilters({
     updateQueryParam({ sort: sort === 'newest' ? null : sort });
   };
 
-  const handleLevelChange = (slugOrCode: string) => {
-    if (!slugOrCode) {
+  const handleLevelChange = (value: string) => {
+    if (!value) {
       setSelectedLevelId('');
       setSelectedGradeId('');
       setSelectedPathwayId('');
       setSelectedSubjectId('');
+      setSelectedTopicId('');
       updateQueryParam({
         educationLevel: null,
         grade: null,
@@ -316,10 +554,15 @@ export function DiscoveryFilters({
       });
       return;
     }
-    const found = educationLevels.find((l) => l.slug === slugOrCode || l.code === slugOrCode);
+    const found = educationLevels.find((l) => matchesTaxonomyParam(l, value));
+    const canonicalValue = found ? getCanonicalTaxonomyValue(found) : value;
     if (found) setSelectedLevelId(found.id);
+    setSelectedGradeId('');
+    setSelectedPathwayId('');
+    setSelectedSubjectId('');
+    setSelectedTopicId('');
     updateQueryParam({
-      educationLevel: slugOrCode,
+      educationLevel: canonicalValue,
       grade: null,
       pathway: null,
       subject: null,
@@ -327,11 +570,12 @@ export function DiscoveryFilters({
     });
   };
 
-  const handleGradeChange = (slugOrCode: string) => {
-    if (!slugOrCode) {
+  const handleGradeChange = (value: string) => {
+    if (!value) {
       setSelectedGradeId('');
       setSelectedPathwayId('');
       setSelectedSubjectId('');
+      setSelectedTopicId('');
       updateQueryParam({
         grade: null,
         pathway: null,
@@ -340,46 +584,90 @@ export function DiscoveryFilters({
       });
       return;
     }
-    const found = grades.find((g) => g.slug === slugOrCode || g.code === slugOrCode);
+    const found = grades.find((g) => matchesTaxonomyParam(g, value));
+    const canonicalValue = found ? getCanonicalTaxonomyValue(found) : value;
     if (found) setSelectedGradeId(found.id);
+    setSelectedPathwayId('');
+    setSelectedSubjectId('');
+    setSelectedTopicId('');
     updateQueryParam({
-      grade: slugOrCode,
+      grade: canonicalValue,
       pathway: null,
       subject: null,
       topic: null,
     });
   };
 
-  const handlePathwayChange = (slugOrCode: string) => {
-    if (!slugOrCode) {
+  const handlePathwayChange = (value: string) => {
+    if (!value) {
       setSelectedPathwayId('');
       setSelectedSubjectId('');
+      setSelectedTopicId('');
       updateQueryParam({ pathway: null, subject: null, topic: null });
       return;
     }
-    const found = pathways.find((p) => p.slug === slugOrCode || p.code === slugOrCode);
+    const found = pathways.find((p) => matchesTaxonomyParam(p, value));
+    const canonicalValue = found ? getCanonicalTaxonomyValue(found) : value;
     if (found) setSelectedPathwayId(found.id);
-    updateQueryParam({ pathway: slugOrCode, subject: null, topic: null });
+    setSelectedSubjectId('');
+    setSelectedTopicId('');
+    updateQueryParam({ pathway: canonicalValue, subject: null, topic: null });
   };
 
-  const handleSubjectChange = (slugOrCode: string) => {
-    if (!slugOrCode) {
+  const handleSubjectChange = (value: string) => {
+    if (!value) {
       setSelectedSubjectId('');
+      setSelectedTopicId('');
       updateQueryParam({ subject: null, topic: null });
       return;
     }
-    const found = subjects.find((s) => s.slug === slugOrCode || s.code === slugOrCode);
+    const found = subjects.find((s) => matchesTaxonomyParam(s, value));
+    const canonicalValue = found ? getCanonicalTaxonomyValue(found) : value;
     if (found) setSelectedSubjectId(found.id);
-    updateQueryParam({ subject: slugOrCode, topic: null });
+    setSelectedTopicId('');
+    updateQueryParam({ subject: canonicalValue, topic: null });
   };
 
-  const handleTopicChange = (slugOrCode: string) => {
-    updateQueryParam({ topic: slugOrCode || null });
+  const handleTopicChange = (value: string) => {
+    if (!value) {
+      setSelectedTopicId('');
+      updateQueryParam({ topic: null });
+      return;
+    }
+    const found = strands.find((t) => matchesTaxonomyParam(t, value));
+    const canonicalValue = found ? getCanonicalTaxonomyValue(found) : value;
+    if (found) setSelectedTopicId(found.id);
+    updateQueryParam({ topic: canonicalValue });
   };
 
   const handleReset = () => {
     router.push(`/${country}/resources`);
   };
+
+  const selectedLevelOption = educationLevels.find((l) => l.id === selectedLevelId);
+  const levelSelectValue = selectedLevelOption
+    ? getCanonicalTaxonomyValue(selectedLevelOption)
+    : '';
+
+  const selectedGradeOption = grades.find((g) => g.id === selectedGradeId);
+  const gradeSelectValue = selectedGradeOption
+    ? getCanonicalTaxonomyValue(selectedGradeOption)
+    : '';
+
+  const selectedPathwayOption = pathways.find((p) => p.id === selectedPathwayId);
+  const pathwaySelectValue = selectedPathwayOption
+    ? getCanonicalTaxonomyValue(selectedPathwayOption)
+    : '';
+
+  const selectedSubjectOption = subjects.find((s) => s.id === selectedSubjectId);
+  const subjectSelectValue = selectedSubjectOption
+    ? getCanonicalTaxonomyValue(selectedSubjectOption)
+    : '';
+
+  const selectedTopicOption = strands.find((t) => t.id === selectedTopicId);
+  const topicSelectValue = selectedTopicOption
+    ? getCanonicalTaxonomyValue(selectedTopicOption)
+    : '';
 
   return (
     <aside
@@ -450,13 +738,13 @@ export function DiscoveryFilters({
             </label>
             <select
               id="filter-level-select"
-              value={activeEducationLevel}
+              value={levelSelectValue}
               onChange={(e) => handleLevelChange(e.target.value)}
               className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
             >
               <option value="">All Levels</option>
               {educationLevels.map((lvl) => (
-                <option key={lvl.id} value={lvl.slug || lvl.code || lvl.id}>
+                <option key={lvl.id} value={getCanonicalTaxonomyValue(lvl)}>
                   {lvl.name}
                 </option>
               ))}
@@ -475,13 +763,13 @@ export function DiscoveryFilters({
             </label>
             <select
               id="filter-grade-select"
-              value={activeGrade}
+              value={gradeSelectValue}
               onChange={(e) => handleGradeChange(e.target.value)}
               className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
             >
               <option value="">All Grades</option>
               {grades.map((g) => (
-                <option key={g.id} value={g.slug || g.code || g.id}>
+                <option key={g.id} value={getCanonicalTaxonomyValue(g)}>
                   {g.name}
                 </option>
               ))}
@@ -500,13 +788,13 @@ export function DiscoveryFilters({
             </label>
             <select
               id="filter-pathway-select"
-              value={activePathway}
+              value={pathwaySelectValue}
               onChange={(e) => handlePathwayChange(e.target.value)}
               className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
             >
               <option value="">All Pathways</option>
               {pathways.map((p) => (
-                <option key={p.id} value={p.slug || p.code || p.id}>
+                <option key={p.id} value={getCanonicalTaxonomyValue(p)}>
                   {p.name}
                 </option>
               ))}
@@ -525,13 +813,13 @@ export function DiscoveryFilters({
             </label>
             <select
               id="filter-subject-select"
-              value={activeSubject}
+              value={subjectSelectValue}
               onChange={(e) => handleSubjectChange(e.target.value)}
               className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
             >
               <option value="">All Subjects</option>
               {subjects.map((s) => (
-                <option key={s.id} value={s.slug || s.code || s.id}>
+                <option key={s.id} value={getCanonicalTaxonomyValue(s)}>
                   {s.name}
                 </option>
               ))}
@@ -550,38 +838,13 @@ export function DiscoveryFilters({
             </label>
             <select
               id="filter-strand-select"
-              value={activeTopic}
+              value={topicSelectValue}
               onChange={(e) => handleTopicChange(e.target.value)}
               className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
             >
               <option value="">All Strands</option>
               {strands.map((t) => (
-                <option key={t.id} value={t.slug || t.code || t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : null}
-
-        {/* Sub-strand (Child topics) */}
-        {subStrands.length > 0 ? (
-          <div className="space-y-1">
-            <label
-              htmlFor="filter-substrand-select"
-              className="text-xs text-[var(--text-muted)] font-medium"
-            >
-              CBC Sub-strand
-            </label>
-            <select
-              id="filter-substrand-select"
-              value={activeSubTopic}
-              onChange={(e) => updateQueryParam({ subTopic: e.target.value || null })}
-              className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--focus-ring)]"
-            >
-              <option value="">All Sub-strands</option>
-              {subStrands.map((t) => (
-                <option key={t.id} value={t.slug || t.code || t.id}>
+                <option key={t.id} value={getCanonicalTaxonomyValue(t)}>
                   {t.name}
                 </option>
               ))}

@@ -425,4 +425,52 @@ describe('Phase 4 Frontend: Resource Details & Free Downloads Contracts', () => 
       globalThis.fetch = originalFetch;
     }
   });
+
+  // 12. Stage 3 Integration: Resource Feedback Panel & Recommendations Section inside ResourceDetailShell
+  it('12. should render ResourceFeedbackPanel and ResourceRecommendationsSection inside ResourceDetailShell without altering downloads', async () => {
+    const summarySpy = vi
+      .spyOn(browserApiClient, 'getResourceFeedbackSummary')
+      .mockResolvedValueOnce({
+        resourceId: mockResourceDetail.id,
+        totalFeedback: 4,
+        helpfulCount: 3,
+      });
+
+    const recsSpy = vi
+      .spyOn(browserApiClient, 'getResourceRecommendations')
+      .mockResolvedValueOnce({
+        data: [],
+        meta: {
+          surface: 'related-resources',
+          sourceResourceId: mockResourceDetail.id,
+          limit: 6,
+          count: 0,
+        },
+      });
+
+    render(<ResourceDetailShell resource={mockResourceDetail} />);
+
+    expect(screen.getByTestId('resource-feedback-panel')).toBeDefined();
+    expect(screen.getByTestId('resource-recommendations-section')).toBeDefined();
+    expect(screen.getByText('Resource Files (2)')).toBeDefined();
+
+    await waitFor(() => {
+      expect(summarySpy).toHaveBeenCalledWith(
+        mockResourceDetail.id,
+        expect.any(AbortSignal),
+      );
+      expect(recsSpy).toHaveBeenCalledWith(
+        mockResourceDetail.id,
+        {
+          surface: 'related-resources',
+          country: 'ke',
+          limit: 6,
+        },
+        expect.any(AbortSignal),
+      );
+      expect(screen.getByTestId('feedback-summary-box').textContent).toContain('3');
+      expect(screen.getByTestId('recommendations-empty')).toBeDefined();
+    });
+  });
 });
+

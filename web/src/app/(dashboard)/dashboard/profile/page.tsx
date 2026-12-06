@@ -1,28 +1,58 @@
-'use client';
+import 'server-only';
 
-import { useRouter } from 'next/navigation';
-import React, { useEffect } from 'react';
+import type { Metadata } from 'next';
+import { redirect } from 'next/navigation';
+import React from 'react';
 import { LearnerDashboardNav } from '@/components/dashboard/learner-dashboard-nav';
 import { TeacherProfileShell } from '@/components/profile/teacher-profile-shell';
-import { useAuth } from '@/lib/auth/auth-context';
+import { getServerAuthenticatedUser } from '@/lib/auth/server-auth';
 
-export default function TeacherProfilePage() {
-  const router = useRouter();
-  const { user, isAuthenticated, isLoading } = useAuth();
+export const dynamic = 'force-dynamic';
 
-  useEffect(() => {
-    if (!isLoading && !isAuthenticated) {
-      router.replace('/login?next=%2Fdashboard%2Fprofile');
+export const metadata: Metadata = {
+  title: 'Teacher Profile & CBC Preferences | ElimuPin',
+  description:
+    'Manage your ElimuPin educator profile, Kenya school details, county location, and CBC grade and subject specializations.',
+  robots: {
+    index: false,
+    follow: false,
+  },
+};
+
+function buildReturnPath(
+  basePath: string,
+  rawSearchParams?: Record<string, string | string[] | undefined>,
+): string {
+  if (!rawSearchParams) {
+    return basePath;
+  }
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(rawSearchParams)) {
+    if (typeof value === 'string') {
+      params.append(key, value);
+    } else if (Array.isArray(value)) {
+      for (const entry of value) {
+        params.append(key, entry);
+      }
     }
-  }, [isAuthenticated, isLoading, router]);
+  }
+  const query = params.toString();
+  return query ? `${basePath}?${query}` : basePath;
+}
 
-  if (isLoading || !isAuthenticated || !user) {
-    return (
-      <div className="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-        <div className="h-32 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] mb-6" />
-        <div className="h-96 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
-      </div>
-    );
+interface TeacherProfilePageProps {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}
+
+export default async function TeacherProfilePage({
+  searchParams,
+}: TeacherProfilePageProps = {}) {
+  const user = await getServerAuthenticatedUser();
+  if (!user) {
+    const resolvedSearchParams = searchParams ? await searchParams : undefined;
+    const returnPath = buildReturnPath('/dashboard/profile', resolvedSearchParams);
+    redirect(`/login?next=${encodeURIComponent(returnPath)}`);
+    return null;
   }
 
   return (

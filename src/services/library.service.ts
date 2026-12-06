@@ -1,4 +1,4 @@
-import { eq, and, inArray, count, desc, asc, sql } from 'drizzle-orm';
+import { eq, and, or, inArray, countDistinct, desc, asc, sql, type SQL } from 'drizzle-orm';
 import { db as defaultDb } from '../db/index.js';
 import {
   users,
@@ -16,11 +16,30 @@ import {
   topics,
   resourceTypes,
 } from '../db/schemas.js';
-import type { CatalogueResourceSummary, CatalogueFileMetadata } from './catalogue.service.js';
+import {
+  normalizePillar,
+  type CatalogueResourceSummary,
+  type CatalogueFileMetadata,
+} from './catalogue.service.js';
 
 type Database = typeof defaultDb;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const LIBRARY_PILLAR_DISPLAY_NAMES: Record<string, string> = {
+  PAST_PAPERS: 'Past Papers',
+  LESSON_PLANS: 'Lesson Plans',
+  SCHEMES_OF_WORK: 'Schemes of Work',
+  NOTES_REVISION: 'Notes & Revision',
+  SCHOOL_DOCUMENTS: 'School Documents',
+  ACADEMIC_CALENDAR: 'Academic Calendar',
+  EDUCATION_UPDATES: 'Education Updates',
+  TEACHER_RESOURCES: 'Teacher Resources',
+};
+
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
 
 export class LibraryError extends Error {
   public statusCode: number;
@@ -53,6 +72,22 @@ export class ResourceVersionNotEligibleError extends LibraryError {
 export interface ListSavedResourcesParams {
   page?: number;
   pageSize?: number;
+  q?: string;
+  pillar?: string;
+  subject?: string;
+  grade?: string;
+}
+
+export interface LibraryFacetOption {
+  value: string;
+  label: string;
+}
+
+export interface LibraryFacets {
+  totalSaved: number;
+  pillars: LibraryFacetOption[];
+  subjects: LibraryFacetOption[];
+  grades: LibraryFacetOption[];
 }
 
 export interface ListSavedResourcesResponse {
@@ -63,6 +98,7 @@ export interface ListSavedResourcesResponse {
     total: number;
     hasMore: boolean;
   };
+  facets?: LibraryFacets;
 }
 
 export interface SaveResourceVersionResponse {
@@ -263,26 +299,226 @@ export class DefaultLibraryService implements LibraryService {
           total: 0,
           hasMore: false,
         },
+        facets: {
+          totalSaved: 0,
+          pillars: [],
+          subjects: [],
+          grades: [],
+        },
       };
     }
 
-    // Eligibility where-clause for saved published resources
-    const whereClause = and(
+    // Authoritative eligibility conditions (user-scoped via savedIds)
+    const baseConditions: SQL[] = [
       inArray(resourceVersions.id, savedIds),
       eq(resourceVersions.status, 'PUBLISHED'),
       eq(resources.status, 'PUBLISHED'),
       eq(countries.status, 'ACTIVE'),
       eq(resourceTypes.status, 'ACTIVE'),
       sql`${resourceVersions.publishedAt} IS NOT NULL AND ${resourceVersions.publishedAt} <= now()`,
-    );
+    ];
+    const baseWhereClause = and(...baseConditions);
 
-    // Count total eligible saved items
-    const [{ total }] = await this.db
-      .select({ total: count() })
+    // Compute facets and unfiltered eligible total across the user's entire eligible saved library
+    const facetRows = await this.db
+      .select({
+        versionId: resourceVersions.id,
+        typePillar: resourceTypes.pillar,
+        typeName: resourceTypes.name,
+        subjectId: subjects.id,
+        subjectName: subjects.name,
+        gradeId: grades.id,
+        gradeName: grades.name,
+      })
       .from(resources)
       .innerJoin(resourceVersions, eq(resourceVersions.resourceId, resources.id))
       .innerJoin(countries, eq(countries.id, resources.countryId))
       .innerJoin(resourceTypes, eq(resourceTypes.id, resources.resourceTypeId))
+      .leftJoin(grades, eq(grades.id, resources.gradeId))
+      .leftJoin(subjects, eq(subjects.id, resources.subjectId))
+      .where(baseWhereClause);
+
+    const seenVersionIds = new Set<string>();
+    const pillarMap = new Map<string, string>();
+    const subjectMap = new Map<string, { name: string; gradeNames: Set<string> }>();
+    const gradeMap = new Map<string, string>();
+
+    for (const row of facetRows) {
+      if (seenVersionIds.has(row.versionId)) {
+        continue;
+      }
+      seenVersionIds.add(row.versionId);
+
+      const rawPillar = row.typePillar?.trim();
+      if (rawPillar && !pillarMap.has(rawPillar)) {
+        pillarMap.set(
+          rawPillar,
+          LIBRARY_PILLAR_DISPLAY_NAMES[rawPillar] || row.typeName?.trim() || rawPillar,
+        );
+      }
+
+      if (row.subjectId && row.subjectName?.trim()) {
+        const cleanSubjectName = row.subjectName.trim();
+        const existingSubject = subjectMap.get(row.subjectId);
+        if (existingSubject) {
+          if (row.gradeName?.trim()) {
+            existingSubject.gradeNames.add(row.gradeName.trim());
+          }
+        } else {
+          const gradeNames = new Set<string>();
+          if (row.gradeName?.trim()) {
+            gradeNames.add(row.gradeName.trim());
+          }
+          subjectMap.set(row.subjectId, {
+            name: cleanSubjectName,
+            gradeNames,
+          });
+        }
+      }
+
+      if (row.gradeId && row.gradeName?.trim() && !gradeMap.has(row.gradeId)) {
+        gradeMap.set(row.gradeId, row.gradeName.trim());
+      }
+    }
+
+    const totalSaved = seenVersionIds.size;
+
+    // Detect duplicate subject names across distinct canonical subject UUIDs so labels stay unambiguous
+    const subjectNameCounts = new Map<string, number>();
+    for (const entry of subjectMap.values()) {
+      const key = entry.name.toLowerCase();
+      subjectNameCounts.set(key, (subjectNameCounts.get(key) || 0) + 1);
+    }
+
+    const facets: LibraryFacets = {
+      totalSaved,
+      pillars: Array.from(pillarMap.entries())
+        .map(([value, label]) => ({ value, label }))
+        .sort((a, b) => a.label.localeCompare(b.label, 'en')),
+      subjects: Array.from(subjectMap.entries())
+        .map(([value, entry]) => {
+          const hasNameCollision = (subjectNameCounts.get(entry.name.toLowerCase()) || 0) > 1;
+          const singleGrade =
+            entry.gradeNames.size === 1 ? Array.from(entry.gradeNames)[0] : null;
+          const label =
+            hasNameCollision && singleGrade ? `${entry.name} (${singleGrade})` : entry.name;
+          return { value, label };
+        })
+        .sort((a, b) => a.label.localeCompare(b.label, 'en', { numeric: true })),
+      grades: Array.from(gradeMap.entries())
+        .map(([value, label]) => ({ value, label }))
+        .sort((a, b) => a.label.localeCompare(b.label, 'en', { numeric: true })),
+    };
+
+    if (totalSaved === 0) {
+      return {
+        data: [],
+        pagination: {
+          page,
+          pageSize,
+          total: 0,
+          hasMore: false,
+        },
+        facets,
+      };
+    }
+
+    // Build active search and filter conditions on top of authoritative eligibility conditions
+    const filterConditions: SQL[] = [...baseConditions];
+
+    if (params.pillar && params.pillar.trim().length > 0) {
+      const normalizedPillar = normalizePillar(params.pillar);
+      if (normalizedPillar) {
+        filterConditions.push(eq(resourceTypes.pillar, normalizedPillar));
+      } else {
+        filterConditions.push(sql`1 = 0`);
+      }
+    }
+
+    if (params.subject && params.subject.trim().length > 0) {
+      const subjectInput = params.subject.trim();
+      if (UUID_REGEX.test(subjectInput)) {
+        filterConditions.push(eq(subjects.id, subjectInput));
+      } else {
+        const lowerSubject = subjectInput.toLowerCase();
+        filterConditions.push(
+          or(
+            eq(sql`LOWER(${subjects.code})`, lowerSubject),
+            eq(sql`LOWER(${subjects.name})`, lowerSubject),
+          )!,
+        );
+      }
+    }
+
+    if (params.grade && params.grade.trim().length > 0) {
+      const gradeInput = params.grade.trim();
+      if (UUID_REGEX.test(gradeInput)) {
+        filterConditions.push(eq(grades.id, gradeInput));
+      } else {
+        const lowerGrade = gradeInput.toLowerCase();
+        filterConditions.push(
+          or(
+            eq(sql`LOWER(${grades.code})`, lowerGrade),
+            eq(sql`LOWER(${grades.name})`, lowerGrade),
+          )!,
+        );
+      }
+    }
+
+    if (params.q && params.q.trim().length > 0) {
+      const tokens = params.q
+        .trim()
+        .replace(/\s+/g, ' ')
+        .split(' ')
+        .filter((t) => t.length > 0)
+        .slice(0, 6);
+
+      for (const token of tokens) {
+        const pattern = `%${escapeLikePattern(token)}%`;
+        filterConditions.push(
+          or(
+            sql`coalesce(${resources.title}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${resources.description}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${resourceTypes.name}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${resourceTypes.pillar}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`replace(coalesce(${resourceTypes.pillar}, ''), '_', ' ') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${subjects.name}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${subjects.code}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${grades.name}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${grades.code}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${topics.name}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${curricula.name}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${pathways.name}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${resourceVersions.title}, '') ILIKE ${pattern} ESCAPE '\\'`,
+            sql`coalesce(${resourceVersions.versionLabel}, '') ILIKE ${pattern} ESCAPE '\\'`,
+          )!,
+        );
+      }
+    }
+
+    const whereClause = and(...filterConditions);
+
+    // Count total matching eligible saved items using identical joins and deduplication
+    const [{ total }] = await this.db
+      .select({ total: countDistinct(resourceVersions.id) })
+      .from(resources)
+      .innerJoin(resourceVersions, eq(resourceVersions.resourceId, resources.id))
+      .innerJoin(countries, eq(countries.id, resources.countryId))
+      .innerJoin(resourceTypes, eq(resourceTypes.id, resources.resourceTypeId))
+      .leftJoin(schools, eq(schools.id, resources.schoolId))
+      .leftJoin(curricula, eq(curricula.id, resources.curriculumId))
+      .leftJoin(
+        curriculumVersions,
+        eq(curriculumVersions.id, resources.curriculumVersionId),
+      )
+      .leftJoin(
+        educationLevels,
+        eq(educationLevels.id, resources.educationLevelId),
+      )
+      .leftJoin(grades, eq(grades.id, resources.gradeId))
+      .leftJoin(pathways, eq(pathways.id, resources.pathwayId))
+      .leftJoin(subjects, eq(subjects.id, resources.subjectId))
+      .leftJoin(topics, eq(topics.id, resources.topicId))
       .where(whereClause);
 
     const totalCount = Number(total);
@@ -295,10 +531,11 @@ export class DefaultLibraryService implements LibraryService {
           total: 0,
           hasMore: false,
         },
+        facets,
       };
     }
 
-    // Fetch paginated resource version rows
+    // Fetch paginated resource version rows with identical joins and deterministic order
     const rows = await this.db
       .select({
         resourceId: resources.id,
@@ -378,7 +615,11 @@ export class DefaultLibraryService implements LibraryService {
       .leftJoin(subjects, eq(subjects.id, resources.subjectId))
       .leftJoin(topics, eq(topics.id, resources.topicId))
       .where(whereClause)
-      .orderBy(desc(resourceVersions.publishedAt), asc(resources.id))
+      .orderBy(
+        desc(resourceVersions.publishedAt),
+        asc(resources.id),
+        asc(resourceVersions.id),
+      )
       .limit(pageSize)
       .offset(offset);
 
@@ -391,6 +632,7 @@ export class DefaultLibraryService implements LibraryService {
           total: totalCount,
           hasMore: false,
         },
+        facets,
       };
     }
 
@@ -546,6 +788,7 @@ export class DefaultLibraryService implements LibraryService {
         total: totalCount,
         hasMore: offset + items.length < totalCount,
       },
+      facets,
     };
   }
 

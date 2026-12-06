@@ -5,16 +5,35 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-const mockPush = vi.fn();
-const mockReplace = vi.fn();
+const { mockPush, mockReplace, mockRedirect, mockGetServerAuthenticatedUser } =
+  vi.hoisted(() => ({
+    mockPush: vi.fn(),
+    mockReplace: vi.fn(),
+    mockRedirect: vi.fn((url: string) => {
+      throw new Error(`NEXT_REDIRECT:${url}`);
+    }),
+    mockGetServerAuthenticatedUser: vi.fn(),
+  }));
 
+vi.mock('server-only', () => ({}));
+vi.mock('next/headers', () => ({
+  cookies: vi.fn(async () => ({
+    get: vi.fn(),
+    getAll: vi.fn(() => []),
+  })),
+}));
+vi.mock('@/lib/auth/server-auth', () => ({
+  getServerAuthenticatedUser: mockGetServerAuthenticatedUser,
+}));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
     push: mockPush,
     replace: mockReplace,
     refresh: vi.fn(),
   }),
+  usePathname: () => '/dashboard',
   useSearchParams: () => new URLSearchParams(),
+  redirect: mockRedirect,
 }));
 
 import LearnerDashboardPage from '@/app/(dashboard)/dashboard/page';
@@ -258,52 +277,34 @@ describe('Learner Dashboard, Orders & Entitlements Stage', () => {
   });
 
   describe('Protected Route Redirects', () => {
-    it('redirects unauthenticated users from /dashboard, /dashboard/orders, /dashboard/orders/[orderId], and /dashboard/entitlements', async () => {
-      const mockApiClient = { request: vi.fn() } as unknown as BrowserApiClient;
+    it('redirects unauthenticated users server-side from /dashboard, /dashboard/orders, /dashboard/orders/[orderId], and /dashboard/entitlements', async () => {
+      mockGetServerAuthenticatedUser.mockResolvedValue(null);
 
-      render(
-        <AuthProvider apiClient={mockApiClient} initialUser={null} skipInitialFetch>
-          <LearnerDashboardPage />
-        </AuthProvider>,
+      await expect(LearnerDashboardPage()).rejects.toThrow(
+        'NEXT_REDIRECT:/login?next=%2Fdashboard',
       );
-      await waitFor(() => {
-        expect(mockReplace).toHaveBeenCalledWith('/login?next=%2Fdashboard');
-      });
+      expect(mockRedirect).toHaveBeenCalledWith('/login?next=%2Fdashboard');
 
-      mockReplace.mockClear();
-      render(
-        <AuthProvider apiClient={mockApiClient} initialUser={null} skipInitialFetch>
-          <LearnerOrdersPage />
-        </AuthProvider>,
+      mockRedirect.mockClear();
+      await expect(LearnerOrdersPage()).rejects.toThrow(
+        'NEXT_REDIRECT:/login?next=%2Fdashboard%2Forders',
       );
-      await waitFor(() => {
-        expect(mockReplace).toHaveBeenCalledWith('/login?next=%2Fdashboard%2Forders');
-      });
+      expect(mockRedirect).toHaveBeenCalledWith('/login?next=%2Fdashboard%2Forders');
 
-      mockReplace.mockClear();
-      render(
-        <AuthProvider apiClient={mockApiClient} initialUser={null} skipInitialFetch>
-          <LearnerEntitlementsPage />
-        </AuthProvider>,
+      mockRedirect.mockClear();
+      await expect(LearnerEntitlementsPage()).rejects.toThrow(
+        'NEXT_REDIRECT:/login?next=%2Fdashboard%2Fentitlements',
       );
-      await waitFor(() => {
-        expect(mockReplace).toHaveBeenCalledWith('/login?next=%2Fdashboard%2Fentitlements');
-      });
+      expect(mockRedirect).toHaveBeenCalledWith('/login?next=%2Fdashboard%2Fentitlements');
 
-      mockReplace.mockClear();
-      const orderPageElement = await LearnerOrderDetailPage({
-        params: Promise.resolve({ orderId: ORDER_1_ID }),
-      });
-      render(
-        <AuthProvider apiClient={mockApiClient} initialUser={null} skipInitialFetch>
-          {orderPageElement}
-        </AuthProvider>,
-      );
-      await waitFor(() => {
-        expect(mockReplace).toHaveBeenCalledWith(
-          `/login?next=${encodeURIComponent(`/dashboard/orders/${ORDER_1_ID}`)}`,
-        );
-      });
+      mockRedirect.mockClear();
+      const expectedOrderNext = `/login?next=${encodeURIComponent(`/dashboard/orders/${ORDER_1_ID}`)}`;
+      await expect(
+        LearnerOrderDetailPage({
+          params: Promise.resolve({ orderId: ORDER_1_ID }),
+        }),
+      ).rejects.toThrow(`NEXT_REDIRECT:${expectedOrderNext}`);
+      expect(mockRedirect).toHaveBeenCalledWith(expectedOrderNext);
     });
   });
 
@@ -876,7 +877,7 @@ describe('Learner Dashboard, Orders & Entitlements Stage', () => {
         </ThemeProvider>,
       );
 
-      expect(screen.queryByRole('link', { name: 'Learner Dashboard' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Dashboard' })).not.toBeInTheDocument();
       expect(screen.queryByRole('link', { name: 'Orders & Purchases' })).not.toBeInTheDocument();
       expect(screen.queryByRole('link', { name: 'Purchased Resources' })).not.toBeInTheDocument();
 
@@ -905,7 +906,7 @@ describe('Learner Dashboard, Orders & Entitlements Stage', () => {
       await userEvent.click(
         screen.getByRole('button', { name: /Account menu for Amina Otieno/i }),
       );
-      expect(screen.getByRole('menuitem', { name: 'Learner Dashboard' })).toHaveAttribute(
+      expect(screen.getByRole('menuitem', { name: 'Dashboard' })).toHaveAttribute(
         'href',
         '/dashboard',
       );

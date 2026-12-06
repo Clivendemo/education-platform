@@ -5,6 +5,8 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getServerEnv } from '@/config/server-env';
 import { UpdatesHubShell } from '@/components/updates/updates-hub-shell';
+import { publicEnv } from '@/config/public-env';
+import { normalizeToCanonicalOriginUrl } from '@/lib/seo/site-origin';
 import type {
   CurriculumTaxonomyItem,
   EducationUpdateCategoryDto,
@@ -12,6 +14,17 @@ import type {
 } from '@/lib/api/types';
 
 export const dynamic = 'force-dynamic';
+
+function hasNonEmptyQueryParams(
+  query: Record<string, string | string[] | undefined>,
+): boolean {
+  return Object.values(query).some((value) => {
+    if (Array.isArray(value)) {
+      return value.some((item) => typeof item === 'string' && item.trim().length > 0);
+    }
+    return typeof value === 'string' && value.trim().length > 0;
+  });
+}
 
 export async function generateMetadata({
   params,
@@ -23,7 +36,11 @@ export async function generateMetadata({
   const { country } = await params;
   if (country.toLowerCase().trim() !== 'ke') {
     return {
-      title: 'Education Updates Not Found | ElimuPin',
+      title: 'Education Updates Not Found',
+      robots: {
+        index: false,
+        follow: false,
+      },
     };
   }
 
@@ -36,26 +53,45 @@ export async function generateMetadata({
         : '';
   const category =
     typeof resolved.category === 'string' ? resolved.category.trim() : '';
+  const hasQuery = hasNonEmptyQueryParams(resolved);
+  const canonicalUrl = normalizeToCanonicalOriginUrl('/ke/updates', '/ke/updates');
 
   const title = q
     ? `Search Updates: "${q}" | ElimuPin Kenya`
     : category
       ? `${category.replace(/-/g, ' ')} Updates | ElimuPin Kenya`
       : 'Education Updates & Official Circulars | ElimuPin Kenya';
+  const description =
+    'Official ministry circulars, curriculum announcements, assessment advisories, and regional education notices for Kenya.';
 
   return {
     title,
-    description:
-      'Official ministry circulars, curriculum announcements, assessment advisories, and regional education notices for Kenya.',
+    description,
     alternates: {
-      canonical: '/ke/updates',
+      canonical: canonicalUrl,
     },
     openGraph: {
       title,
-      description:
-        'Official ministry circulars, curriculum announcements, assessment advisories, and regional education notices for Kenya.',
+      description,
+      url: canonicalUrl,
       type: 'website',
+      siteName: publicEnv.NEXT_PUBLIC_APP_NAME,
+      locale: 'en_KE',
     },
+    twitter: {
+      card: 'summary',
+      title,
+      description,
+    },
+    robots: hasQuery
+      ? {
+          index: false,
+          follow: true,
+        }
+      : {
+          index: true,
+          follow: true,
+        },
   };
 }
 

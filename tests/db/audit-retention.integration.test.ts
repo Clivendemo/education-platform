@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, getDatabasePool } from '../../src/db/index.js';
@@ -11,7 +12,9 @@ import {
 } from '../../src/db/schemas.js';
 import { defaultRetentionService } from '../../src/services/retention.service.js';
 
-describe('Audit & Retention Database Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Audit & Retention Database Integration Tests', () => {
   beforeAll(async () => {
     // Ensure canonical policies are seeded
     await defaultRetentionService.seedInitialPolicies();

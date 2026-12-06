@@ -487,10 +487,14 @@ describe('Stage 2C Phase 2: M-Pesa Payment Panel, Entitlement Readiness & Bounde
         'checkout-mpesa-phone-input',
       )) as HTMLInputElement;
 
+      // Flush pending React passive effects before typing into controlled input
+      await act(async () => {});
+
       // Rejects invalid landline
       fireEvent.change(phoneInput, { target: { value: '0201234567' } });
+      expect(phoneInput.value).toBe('0201234567');
       fireEvent.click(screen.getByTestId('checkout-pay-mpesa-btn'));
-      expect(screen.getByRole('alert').textContent).toContain('valid Kenyan M-Pesa');
+      expect((await screen.findByRole('alert')).textContent).toContain('valid Kenyan M-Pesa');
       expect(api.initiatePaymentSpy).not.toHaveBeenCalled();
 
       // Accepts formatted +254 mobile number + explicit confirmation

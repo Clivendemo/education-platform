@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { eq, inArray } from 'drizzle-orm';
@@ -16,7 +17,7 @@ import {
 import { SESSION_COOKIE_NAME } from '../../src/services/auth.service.js';
 import { defaultRetentionService } from '../../src/services/retention.service.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)('Audit & Retention Route Integration Tests', () => {
   const createdUserIds: string[] = [];

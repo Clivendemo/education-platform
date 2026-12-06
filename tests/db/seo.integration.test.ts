@@ -15,9 +15,10 @@ import {
   resourceVersions,
 } from '../../src/db/schemas.js';
 import { DefaultSeoService } from '../../src/services/seo.service.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)('Resource SEO Service Neon Database Integration Tests', () => {
   let kenyaId: string;

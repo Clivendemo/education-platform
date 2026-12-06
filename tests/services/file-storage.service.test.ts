@@ -14,9 +14,12 @@ import { FileProcessingWorker } from '../../src/services/file-processing.worker.
 import { StubCleanMalwareScanner } from '../../src/services/storage/malware-scanner.js';
 import { MemoryStorageProvider } from '../../src/services/storage/memory-storage-provider.js';
 import type { HeadObjectResult } from '../../src/services/storage/storage-provider.interface.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Prompt 09 + Wave 1 WP6: FileStorageService Quarantine Upload, Scan & Promotion', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Prompt 09 + Wave 1 WP6: FileStorageService Quarantine Upload, Scan & Promotion', () => {
   let countryId: string;
   let typeId: string;
   let resourceId: string;

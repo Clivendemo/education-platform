@@ -11,9 +11,10 @@ import {
   KENYA_COUNTIES,
 } from '../../src/db/seeds/kenya-geography.js';
 import { defaultGeographyService } from '../../src/services/geography.service.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)('Geography Database Integration Tests', () => {
   beforeAll(async () => {

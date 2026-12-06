@@ -2,6 +2,7 @@ import { describe, it, expect, afterAll } from 'vitest';
 import { envSchema } from '../../src/config/env.js';
 import * as schemas from '../../src/db/schemas.js';
 import { checkDatabaseHealth, closeDatabase } from '../../src/db/index.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 
 const validProdSecurityBaseline = {
   CANONICAL_DOMAIN: 'https://elimupin.co.ke',
@@ -201,9 +202,9 @@ describe('PostgreSQL Foundation Configuration & Schemas', () => {
   });
 
   describe('Database Health Check (checkDatabaseHealth)', () => {
-    it('returns an unhealthy status without throwing if DATABASE_URL is not configured', async () => {
+    it('returns an unhealthy status without throwing if DATABASE_TEST_URL is not configured', async () => {
       const health = await checkDatabaseHealth();
-      if (!process.env.DATABASE_URL) {
+      if (!isTestDatabaseAvailable()) {
         expect(health.status).toBe('unhealthy');
         expect(health.error).toBeDefined();
       } else {

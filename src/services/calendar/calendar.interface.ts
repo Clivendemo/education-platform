@@ -214,9 +214,19 @@ export class OfficialCalendarModificationError extends CalendarError {
 }
 
 export class ExpiredSessionError extends CalendarError {
-  constructor(message = 'The anonymous calendar session has expired') {
-    super(message, 'CALENDAR_SESSION_EXPIRED', 410);
+  constructor(
+    message = 'The anonymous calendar session has expired',
+    code = 'CALENDAR_SESSION_EXPIRED',
+  ) {
+    super(message, code, 410);
     this.name = 'ExpiredSessionError';
+  }
+}
+
+export class CalendarExportExpiredError extends ExpiredSessionError {
+  constructor(message = 'This calendar export has expired') {
+    super(message, 'CALENDAR_EXPORT_EXPIRED');
+    this.name = 'CalendarExportExpiredError';
   }
 }
 

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../../src/db/index.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 import {
   countries,
@@ -18,7 +19,9 @@ import {
   DirectVerifiedAssignmentError,
 } from '../../src/services/resource.service.js';
 
-describe('Quality Governance Service Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Quality Governance Service Integration Tests', () => {
   let countryId: string;
   let otherCountryId: string;
   let resourceTypeId: string;

@@ -14,6 +14,10 @@ import {
   setupCommerceSchema,
 } from '../../src/db/seeds/commerce-setup.js';
 import { ensureCalendarBaseDdl } from '../../src/db/seeds/calendar-setup.js';
+import {
+  isTestDatabaseAvailable,
+  resolveTestDatabaseUrl,
+} from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
 const { Pool, Client } = pg;
@@ -51,7 +55,7 @@ function buildPartialMigrationsFolder(maxIdxInclusive: number): string {
   return tmpDir;
 }
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)(
   'Wave 1 WP8: Migration Compatibility, Order Idempotency & Receipt Provenance Constraints',
@@ -62,9 +66,10 @@ describe.skipIf(!isDbAvailable)(
     await withDbRetry(() => runPlatformMigrations(db));
     await withDbRetry(() => setupCommerceSchema(db));
 
-    if (process.env.DATABASE_URL) {
+    const testDatabaseUrl = resolveTestDatabaseUrl();
+    if (testDatabaseUrl) {
       const probeName = `elimu_mig_probe_${Date.now()}`;
-      const adminClient = new Client({ connectionString: process.env.DATABASE_URL });
+      const adminClient = new Client({ connectionString: testDatabaseUrl });
       try {
         await adminClient.connect();
         await adminClient.query(`CREATE DATABASE "${probeName}"`);
@@ -86,7 +91,10 @@ describe.skipIf(!isDbAvailable)(
     label: string,
     fn: (isolatedDb: NodePgDatabase<typeof schemas>, rawPool: pg.Pool) => Promise<void>,
   ): Promise<void> {
-    const baseUrl = process.env.DATABASE_URL!;
+    const baseUrl = resolveTestDatabaseUrl();
+    if (!baseUrl) {
+      throw new Error('DATABASE_TEST_URL is required for isolated database migration tests.');
+    }
     const dbName = `elimu_${label}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`.toLowerCase();
     const adminClient = new Client({ connectionString: baseUrl });
     await adminClient.connect();

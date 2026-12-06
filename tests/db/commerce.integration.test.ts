@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { getDb, closeDatabase } from '../../src/db/index.js';
+import { getDb, closeDatabase, type AppDatabase } from '../../src/db/index.js';
 import {
   products,
   offers,
@@ -13,11 +13,14 @@ import {
   resourceTypes,
   users,
 } from '../../src/db/schemas.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 import { setupCommerceSchema } from '../../src/db/seeds/commerce-setup.js';
 
-describe('Commerce Database Integration Tests', () => {
-  const db = getDb();
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Commerce Database Integration Tests', () => {
+  let db: AppDatabase;
   let testCountryId: string;
   let testResourceTypeId: string;
   let testResourceId: string;
@@ -27,6 +30,7 @@ describe('Commerce Database Integration Tests', () => {
   const createdEntitlementIds: string[] = [];
 
   beforeAll(async () => {
+    db = getDb();
     await withDbRetry(() => setupCommerceSchema(db));
 
     // 1. Resolve or create active country

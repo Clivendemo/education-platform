@@ -3,6 +3,8 @@ import Link from 'next/link';
 import type { CatalogueResourceDetailDto } from '@/lib/api/types';
 import { resolveResourcePricingDisplay } from '@/lib/api/commerce-format';
 import { BookmarkButton } from '@/components/library/bookmark-button';
+import { ResourceRecommendationsSection } from '@/components/recommendations/resource-recommendations-section';
+import { ResourceFeedbackPanel } from './resource-feedback-panel';
 import { ResourceFileDownloadList } from './resource-file-download-list';
 
 export interface ResourceDetailShellProps {
@@ -349,6 +351,12 @@ export function ResourceDetailShell({ resource }: ResourceDetailShellProps) {
             resourceSlug={resource.slug}
             countryPrefix={countryPrefix}
           />
+
+          {/* Structured Quality Feedback */}
+          <ResourceFeedbackPanel
+            resourceId={resource.id}
+            resourceVersionId={resource.publishedVersion?.id ?? null}
+          />
         </div>
 
         {/* Sidebar: CBC Curriculum & Taxonomy Metadata */}
@@ -469,6 +477,12 @@ export function ResourceDetailShell({ resource }: ResourceDetailShellProps) {
           ) : null}
         </aside>
       </div>
+
+      {/* Resource-Anchored Recommendations */}
+      <ResourceRecommendationsSection
+        resourceId={resource.id}
+        countryPrefix={countryPrefix}
+      />
     </div>
   );
 }

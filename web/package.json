@@ -9,10 +9,12 @@
   },
   "scripts": {
     "dev": "next dev --port 3000",
-    "build": "next build",
+    "build": "node ../scripts/run-script.mjs web:build",
     "start": "next start --port 3000",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run --exclude src/__tests__/proxy-integration.test.ts",
+    "test:proxy": "vitest run src/__tests__/proxy-integration.test.ts",
+    "test:all": "node ../scripts/run-script.mjs web:test-all"
   },
   "dependencies": {
     "next": "16.4.5",

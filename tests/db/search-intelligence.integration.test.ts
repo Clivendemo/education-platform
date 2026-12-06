@@ -19,9 +19,10 @@ import {
 } from '../../src/db/schemas.js';
 import { DefaultSearchService } from '../../src/services/search.service.js';
 import { PostgreSQLSearchProvider } from '../../src/services/search/postgresql-search.provider.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)('Search Intelligence Neon Database Integration Tests', () => {
   let kenyaId: string;

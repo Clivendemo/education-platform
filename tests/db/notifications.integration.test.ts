@@ -8,9 +8,12 @@ import {
   notificationDeliveries,
   userNotificationPreferences,
 } from '../../src/db/schemas.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Notifications Database Layer Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Notifications Database Layer Integration Tests', () => {
   let testUserId: string;
 
   beforeAll(async () => {

@@ -23,9 +23,10 @@ import { DefaultAdminDashboardService } from '../../src/services/admin-dashboard
 import { MemoryStorageProvider } from '../../src/services/storage/memory-storage-provider.js';
 import { buildApp } from '../../src/app.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)(
   'Prompt 31: Admin Dashboard Routes, RBAC Scope Isolation, Publication Hardening, & Public/Admin Event Split',

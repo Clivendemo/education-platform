@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../../src/db/index.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 import {
   countries,
@@ -11,7 +12,9 @@ import {
   users,
 } from '../../src/db/schemas.js';
 
-describe('Resource Feedback Database Layer Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Resource Feedback Database Layer Integration Tests', () => {
   let countryId: string;
   let resourceTypeId: string;
   let testUserId: string;

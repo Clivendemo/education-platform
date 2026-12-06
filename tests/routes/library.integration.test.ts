@@ -3,20 +3,34 @@ import { inArray, eq } from 'drizzle-orm';
 import { buildApp } from '../../src/app.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
 import { db } from '../../src/db/index.js';
+import Fastify from 'fastify';
+import fastifyCookie from '@fastify/cookie';
 import {
   users,
   countries,
+  curricula,
+  curriculumVersions,
+  educationLevels,
+  grades,
+  subjects,
+  topics,
   resourceTypes,
   resources,
   resourceVersions,
 } from '../../src/db/schemas.js';
+import { libraryRoutes } from '../../src/routes/api/v1/library.js';
+import type { LibraryService } from '../../src/services/library.service.js';
+import type { AuthService } from '../../src/services/auth.service.js';
 import {
   defaultAuthService,
   SESSION_COOKIE_NAME,
 } from '../../src/services/auth.service.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('User Library HTTP Route Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('User Library HTTP Route Integration Tests', () => {
   const app = enableTestCsrfAutoInject(buildApp());
   const authService = defaultAuthService;
 
@@ -590,5 +604,707 @@ describe('User Library HTTP Route Integration Tests', () => {
         headers: { cookie: userACookie },
       });
     });
+  });
+
+  describe('7. WP6-6 Backend Search, Facets & Filtered Pagination Integration', () => {
+    const wp66CreatedResourceIds: string[] = [];
+    let wp66CurriculumId: string | null = null;
+    let wp66ResourceTypeLessonId: string;
+    let wp66ResourceTypeNotesId: string;
+    let grade7Id: string;
+    let grade8Id: string;
+    let subjectMathId: string;
+    let subjectBioId: string;
+    let subjectScienceG7Id: string;
+    let subjectScienceG8Id: string;
+    let ver1Id: string;
+    let ver2Id: string;
+    let ver3OldId: string;
+    let ver3NewUnbookmarkedId: string;
+    let ver4WildcardId: string;
+    let ver5ArchivedId: string;
+
+    beforeAll(async () => {
+      const ts = Date.now();
+      const [curriculum] = await withDbRetry(() =>
+        db
+          .insert(curricula)
+          .values({
+            countryId: testCountryId,
+            name: `WP66 Curriculum ${ts}`,
+            slug: `wp66-curr-${ts}`,
+            code: `WP66_${ts}`,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+      wp66CurriculumId = curriculum.id;
+
+      const [currVersion] = await withDbRetry(() =>
+        db
+          .insert(curriculumVersions)
+          .values({
+            curriculumId: curriculum.id,
+            countryId: testCountryId,
+            versionName: '2026 Edition',
+            versionCode: '2026',
+            slug: `v2026-${ts}`,
+            status: 'CURRENT',
+          })
+          .returning(),
+      );
+
+      const [eduLevel] = await withDbRetry(() =>
+        db
+          .insert(educationLevels)
+          .values({
+            curriculumVersionId: currVersion.id,
+            name: 'Junior School',
+            slug: `junior-school-${ts}`,
+            code: 'JS',
+            sequenceOrder: 1,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+
+      const [g7] = await withDbRetry(() =>
+        db
+          .insert(grades)
+          .values({
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            name: 'Grade 7',
+            slug: `grade-7-${ts}`,
+            code: `GRADE_7_${ts}`,
+            sequenceOrder: 1,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+      grade7Id = g7.id;
+
+      const [g8] = await withDbRetry(() =>
+        db
+          .insert(grades)
+          .values({
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            name: 'Grade 8',
+            slug: `grade-8-${ts}`,
+            code: `GRADE_8_${ts}`,
+            sequenceOrder: 2,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+      grade8Id = g8.id;
+
+      const [subMath] = await withDbRetry(() =>
+        db
+          .insert(subjects)
+          .values({
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            gradeId: grade8Id,
+            name: 'Mathematics',
+            slug: `mathematics-${ts}`,
+            code: `MATH_${ts}`,
+            sequenceOrder: 1,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+      subjectMathId = subMath.id;
+
+      const [subBio] = await withDbRetry(() =>
+        db
+          .insert(subjects)
+          .values({
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            gradeId: grade8Id,
+            name: 'Biology',
+            slug: `biology-${ts}`,
+            code: `BIO_${ts}`,
+            sequenceOrder: 2,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+      subjectBioId = subBio.id;
+
+      // Duplicate subject name across two grades to verify grade disambiguation
+      const [subSci7] = await withDbRetry(() =>
+        db
+          .insert(subjects)
+          .values({
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            gradeId: grade7Id,
+            name: 'Integrated Science',
+            slug: `integrated-science-7-${ts}`,
+            code: `ISCI7_${ts}`,
+            sequenceOrder: 1,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+      subjectScienceG7Id = subSci7.id;
+
+      const [subSci8] = await withDbRetry(() =>
+        db
+          .insert(subjects)
+          .values({
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            gradeId: grade8Id,
+            name: 'Integrated Science',
+            slug: `integrated-science-8-${ts}`,
+            code: `ISCI8_${ts}`,
+            sequenceOrder: 3,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+      subjectScienceG8Id = subSci8.id;
+
+      const [topicAlgebra] = await withDbRetry(() =>
+        db
+          .insert(topics)
+          .values({
+            curriculumVersionId: currVersion.id,
+            subjectId: subjectMathId,
+            name: 'Linear Equations',
+            slug: `linear-equations-${ts}`,
+            code: `LIN_${ts}`,
+            sequenceOrder: 1,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+
+      const [rtLesson] = await withDbRetry(() =>
+        db
+          .insert(resourceTypes)
+          .values({
+            code: `WP66_LP_${ts}`,
+            name: 'Lesson Plans',
+            slug: `wp66-lp-${ts}`,
+            pillar: 'LESSON_PLANS',
+            sequenceOrder: 101,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+      wp66ResourceTypeLessonId = rtLesson.id;
+
+      const [rtNotes] = await withDbRetry(() =>
+        db
+          .insert(resourceTypes)
+          .values({
+            code: `WP66_NR_${ts}`,
+            name: 'Notes & Revision',
+            slug: `wp66-nr-${ts}`,
+            pillar: 'NOTES_REVISION',
+            sequenceOrder: 102,
+            status: 'ACTIVE',
+          })
+          .returning(),
+      );
+      wp66ResourceTypeNotesId = rtNotes.id;
+
+      // Insert 4 eligible + 1 archived resources across different pillars/subjects/grades/topics
+      const now = Date.now();
+      const [r1] = await withDbRetry(() =>
+        db
+          .insert(resources)
+          .values({
+            countryId: testCountryId,
+            resourceTypeId: wp66ResourceTypeLessonId,
+            curriculumId: curriculum.id,
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            gradeId: grade8Id,
+            subjectId: subjectMathId,
+            topicId: topicAlgebra.id,
+            title: `Algebra Guide ${ts}`,
+            slug: `wp66-r1-${ts}`,
+            description: 'Solving simultaneous linear problems',
+            status: 'PUBLISHED',
+          })
+          .returning(),
+      );
+      wp66CreatedResourceIds.push(r1.id);
+      const [v1] = await withDbRetry(() =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: r1.id,
+            versionNumber: 1,
+            versionLabel: 'v1.0',
+            title: 'Algebra v1',
+            status: 'PUBLISHED',
+            publishedAt: new Date(now - 1000),
+          })
+          .returning(),
+      );
+      ver1Id = v1.id;
+
+      const [r2] = await withDbRetry(() =>
+        db
+          .insert(resources)
+          .values({
+            countryId: testCountryId,
+            resourceTypeId: wp66ResourceTypeNotesId,
+            curriculumId: curriculum.id,
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            gradeId: grade8Id,
+            subjectId: subjectBioId,
+            title: `Photosynthesis Workbook ${ts}`,
+            slug: `wp66-r2-${ts}`,
+            description: 'Chloroplast structure and respiration notes',
+            status: 'PUBLISHED',
+          })
+          .returning(),
+      );
+      wp66CreatedResourceIds.push(r2.id);
+      const [v2] = await withDbRetry(() =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: r2.id,
+            versionNumber: 1,
+            versionLabel: 'v1.0',
+            title: 'Photosynthesis v1',
+            status: 'PUBLISHED',
+            publishedAt: new Date(now - 2000),
+          })
+          .returning(),
+      );
+      ver2Id = v2.id;
+
+      // Version anchoring resource: user saves v1 ('Legacy Optics Label'), v2 ('UpdatedQuantumMarker') is published but NOT saved
+      const [r3] = await withDbRetry(() =>
+        db
+          .insert(resources)
+          .values({
+            countryId: testCountryId,
+            resourceTypeId: wp66ResourceTypeNotesId,
+            curriculumId: curriculum.id,
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            gradeId: grade7Id,
+            subjectId: subjectScienceG7Id,
+            title: `Science Inquiry ${ts}`,
+            slug: `wp66-r3-${ts}`,
+            status: 'PUBLISHED',
+          })
+          .returning(),
+      );
+      wp66CreatedResourceIds.push(r3.id);
+      const [v3Old] = await withDbRetry(() =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: r3.id,
+            versionNumber: 1,
+            versionLabel: 'LegacyVerTag',
+            title: 'Anchored Science Version',
+            status: 'PUBLISHED',
+            publishedAt: new Date(now - 3000),
+          })
+          .returning(),
+      );
+      ver3OldId = v3Old.id;
+      const [v3New] = await withDbRetry(() =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: r3.id,
+            versionNumber: 2,
+            versionLabel: 'UnbookmarkedNewTag',
+            title: 'UnbookmarkedQuantumTitle',
+            status: 'PUBLISHED',
+            publishedAt: new Date(now - 500),
+          })
+          .returning(),
+      );
+      ver3NewUnbookmarkedId = v3New.id;
+
+      // Wildcard literal test resource + second Grade 8 Integrated Science resource
+      const [r4] = await withDbRetry(() =>
+        db
+          .insert(resources)
+          .values({
+            countryId: testCountryId,
+            resourceTypeId: wp66ResourceTypeLessonId,
+            curriculumId: curriculum.id,
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            gradeId: grade8Id,
+            subjectId: subjectScienceG8Id,
+            title: `100%_Literal_Match ${ts}`,
+            slug: `wp66-r4-${ts}`,
+            status: 'PUBLISHED',
+          })
+          .returning(),
+      );
+      wp66CreatedResourceIds.push(r4.id);
+      const [v4] = await withDbRetry(() =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: r4.id,
+            versionNumber: 1,
+            versionLabel: 'v1.0',
+            title: 'Wildcard Escaping Check',
+            status: 'PUBLISHED',
+            publishedAt: new Date(now - 4000),
+          })
+          .returning(),
+      );
+      ver4WildcardId = v4.id;
+
+      // Archived resource (must never show up in count, data, or facets)
+      const [r5] = await withDbRetry(() =>
+        db
+          .insert(resources)
+          .values({
+            countryId: testCountryId,
+            resourceTypeId: wp66ResourceTypeNotesId,
+            curriculumId: curriculum.id,
+            curriculumVersionId: currVersion.id,
+            educationLevelId: eduLevel.id,
+            gradeId: grade7Id,
+            subjectId: subjectScienceG7Id,
+            title: `Archived Biology Secrets ${ts}`,
+            slug: `wp66-r5-${ts}`,
+            status: 'ARCHIVED',
+          })
+          .returning(),
+      );
+      wp66CreatedResourceIds.push(r5.id);
+      const [v5] = await withDbRetry(() =>
+        db
+          .insert(resourceVersions)
+          .values({
+            resourceId: r5.id,
+            versionNumber: 1,
+            versionLabel: 'v1.0',
+            title: 'Archived',
+            status: 'PUBLISHED',
+            publishedAt: new Date(now - 5000),
+          })
+          .returning(),
+      );
+      ver5ArchivedId = v5.id;
+
+      // Save eligible versions + archived version directly into User A library
+      for (const vid of [ver1Id, ver2Id, ver3OldId, ver4WildcardId]) {
+        await app.inject({
+          method: 'POST',
+          url: `/api/v1/library/resources/${vid}`,
+          headers: { cookie: userACookie },
+        });
+      }
+      await withDbRetry(() =>
+        db
+          .update(users)
+          .set({
+            savedResourceVersionIds: [ver1Id, ver2Id, ver3OldId, ver4WildcardId, ver5ArchivedId],
+          })
+          .where(eq(users.id, userAId)),
+      );
+    }, 180000);
+
+    afterAll(async () => {
+      try {
+        await withDbRetry(() =>
+          db
+            .update(users)
+            .set({ savedResourceVersionIds: [] })
+            .where(eq(users.id, userAId)),
+        ).catch(() => {});
+        if (wp66CreatedResourceIds.length > 0) {
+          await withDbRetry(() =>
+            db.delete(resources).where(inArray(resources.id, wp66CreatedResourceIds)),
+          ).catch(() => {});
+        }
+        if (wp66CurriculumId) {
+          await withDbRetry(() =>
+            db.delete(curricula).where(eq(curricula.id, wp66CurriculumId!)),
+          ).catch(() => {});
+        }
+      } catch {
+        // Ignore cleanup errors
+      }
+    });
+
+    it('rejects oversized q query parameter with 400 VALIDATION_ERROR', async () => {
+      const tooLongQ = 'a'.repeat(201);
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/v1/library/resources?q=${tooLongQ}`,
+        headers: { cookie: userACookie },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).error.code).toBe('VALIDATION_ERROR');
+    });
+
+    it('returns full facets with canonical subject/grade UUIDs and disambiguated collision labels across all pages', async () => {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?page=1&pageSize=2',
+        headers: { cookie: userACookie },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.body);
+
+      expect(body.data).toHaveLength(2);
+      expect(body.pagination).toEqual({
+        page: 1,
+        pageSize: 2,
+        total: 4,
+        hasMore: true,
+      });
+      expect(body.facets.totalSaved).toBe(4);
+      expect(body.facets.subjects).toEqual(
+        expect.arrayContaining([
+          { value: subjectMathId, label: 'Mathematics' },
+          { value: subjectBioId, label: 'Biology' },
+          { value: subjectScienceG7Id, label: 'Integrated Science (Grade 7)' },
+          { value: subjectScienceG8Id, label: 'Integrated Science (Grade 8)' },
+        ]),
+      );
+      expect(body.facets.grades).toEqual([
+        { value: grade7Id, label: 'Grade 7' },
+        { value: grade8Id, label: 'Grade 8' },
+      ]);
+    });
+
+    it('searches across full server dataset (items from later pages) and respects both primary & alias endpoints', async () => {
+      // ver4WildcardId is oldest -> would be on page 2 when pageSize=2, so searching finds it on page 1
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/v1/me/saved-resources?page=1&pageSize=2&q=${encodeURIComponent('100%_Literal')}`,
+        headers: { cookie: userACookie },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.body);
+
+      expect(body.data).toHaveLength(1);
+      expect(body.data[0].publishedVersion.id).toBe(ver4WildcardId);
+      expect(body.pagination).toEqual({
+        page: 1,
+        pageSize: 2,
+        total: 1,
+        hasMore: false,
+      });
+      // Facets remain across full eligible library (4)
+      expect(body.facets.totalSaved).toBe(4);
+
+      // Plain '%' or '_' in q must NOT match arbitrary titles as LIKE wildcards
+      const noWildcardMatch = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?q=_Guide',
+        headers: { cookie: userACookie },
+      });
+      expect(noWildcardMatch.statusCode).toBe(200);
+      expect(JSON.parse(noWildcardMatch.body).pagination.total).toBe(0);
+    });
+
+    it('filters accurately by pillar, canonical subject UUID, topic/q, grade, and combined filters while enforcing version anchoring', async () => {
+      // Filter by topic via q + subject UUID + pillar + grade UUID
+      const combined = await app.inject({
+        method: 'GET',
+        url: `/api/v1/library/resources?q=${encodeURIComponent('Linear Equations')}&pillar=LESSON_PLANS&subject=${subjectMathId}&grade=${grade8Id}`,
+        headers: { cookie: userACookie },
+      });
+      expect(combined.statusCode).toBe(200);
+      const combinedBody = JSON.parse(combined.body);
+      expect(combinedBody.pagination.total).toBe(1);
+      expect(combinedBody.data[0].publishedVersion.id).toBe(ver1Id);
+
+      // Version anchoring: searching unbookmarked v2 text must NOT match saved v1
+      const unbookmarkedSearch = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?q=UnbookmarkedQuantumTitle',
+        headers: { cookie: userACookie },
+      });
+      expect(unbookmarkedSearch.statusCode).toBe(200);
+      expect(JSON.parse(unbookmarkedSearch.body).pagination.total).toBe(0);
+
+      // Searching anchored v1 versionLabel matches saved v1
+      const anchoredSearch = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?q=LegacyVerTag',
+        headers: { cookie: userACookie },
+      });
+      expect(anchoredSearch.statusCode).toBe(200);
+      const anchoredBody = JSON.parse(anchoredSearch.body);
+      expect(anchoredBody.pagination.total).toBe(1);
+      expect(anchoredBody.data[0].publishedVersion.id).toBe(ver3OldId);
+      expect(anchoredBody.data[0].publishedVersion.id).not.toBe(ver3NewUnbookmarkedId);
+
+      // Cross-user isolation: User B gets 0 matches even with broad q
+      const userBSearch = await app.inject({
+        method: 'GET',
+        url: '/api/v1/library/resources?q=Algebra',
+        headers: { cookie: userBCookie },
+      });
+      expect(userBSearch.statusCode).toBe(200);
+      expect(JSON.parse(userBSearch.body).pagination.total).toBe(0);
+    });
+  });
+});
+
+describe('Library Route Query Validation & Param Forwarding (Mock Service)', () => {
+  const fakeUser = {
+    id: '00000000-0000-4000-8000-000000000001',
+    email: 'teacher@elimupin.ke',
+    displayName: 'Teacher',
+    status: 'ACTIVE',
+    roles: ['standard_user'],
+    permissions: [],
+  };
+
+  function createMockApp() {
+    const listSavedResourcesCalls: Array<{ userId: string; params: unknown }> = [];
+    const mockLibraryService: LibraryService = {
+      saveResourceVersion: async () => {
+        throw new Error('not implemented');
+      },
+      removeResourceVersion: async () => {
+        throw new Error('not implemented');
+      },
+      isResourceVersionSaved: async () => {
+        throw new Error('not implemented');
+      },
+      listSavedResources: async (userId, params) => {
+        listSavedResourcesCalls.push({ userId, params });
+        return {
+          data: [],
+          pagination: {
+            page: params?.page ?? 1,
+            pageSize: params?.pageSize ?? 20,
+            total: 0,
+            hasMore: false,
+          },
+          facets: {
+            totalSaved: 0,
+            pillars: [],
+            subjects: [],
+            grades: [],
+          },
+        };
+      },
+    };
+
+    const mockAuthService = {
+      validateSession: async () => ({
+        user: fakeUser,
+        session: { id: 'sess-1', userId: fakeUser.id },
+      }),
+    } as unknown as AuthService;
+
+    const fastifyApp = Fastify();
+    void fastifyApp.register(fastifyCookie);
+    void fastifyApp.register(libraryRoutes, {
+      prefix: '/api/v1',
+      libraryService: mockLibraryService,
+      authService: mockAuthService,
+    });
+
+    return { fastifyApp, listSavedResourcesCalls };
+  }
+
+  it('trims q/pillar/subject/grade, coerces whitespace-only params to undefined, and forwards to both primary & alias routes', async () => {
+    const { fastifyApp, listSavedResourcesCalls } = createMockApp();
+    await fastifyApp.ready();
+
+    const primaryRes = await fastifyApp.inject({
+      method: 'GET',
+      url: '/api/v1/library/resources?page=2&pageSize=10&q=%20algebra%20&pillar=%20PAST_PAPERS%20&subject=%20sub-1%20&grade=%20%20',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=valid-token` },
+    });
+    expect(primaryRes.statusCode).toBe(200);
+
+    const aliasRes = await fastifyApp.inject({
+      method: 'GET',
+      url: '/api/v1/me/saved-resources?q=biology&grade=grade-8',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=valid-token` },
+    });
+    expect(aliasRes.statusCode).toBe(200);
+
+    expect(listSavedResourcesCalls).toEqual([
+      {
+        userId: fakeUser.id,
+        params: {
+          page: 2,
+          pageSize: 10,
+          q: 'algebra',
+          pillar: 'PAST_PAPERS',
+          subject: 'sub-1',
+          grade: undefined,
+        },
+      },
+      {
+        userId: fakeUser.id,
+        params: {
+          page: 1,
+          pageSize: 20,
+          q: 'biology',
+          pillar: undefined,
+          subject: undefined,
+          grade: 'grade-8',
+        },
+      },
+    ]);
+
+    await fastifyApp.close();
+  });
+
+  it('rejects oversized filter params and invalid pagination with 400 VALIDATION_ERROR', async () => {
+    const { fastifyApp } = createMockApp();
+    await fastifyApp.ready();
+
+    const oversizedQ = await fastifyApp.inject({
+      method: 'GET',
+      url: `/api/v1/library/resources?q=${'x'.repeat(201)}`,
+      headers: { cookie: `${SESSION_COOKIE_NAME}=valid-token` },
+    });
+    expect(oversizedQ.statusCode).toBe(400);
+    expect(JSON.parse(oversizedQ.body).error.code).toBe('VALIDATION_ERROR');
+
+    const oversizedPillar = await fastifyApp.inject({
+      method: 'GET',
+      url: `/api/v1/me/saved-resources?pillar=${'x'.repeat(65)}`,
+      headers: { cookie: `${SESSION_COOKIE_NAME}=valid-token` },
+    });
+    expect(oversizedPillar.statusCode).toBe(400);
+    expect(JSON.parse(oversizedPillar.body).error.code).toBe('VALIDATION_ERROR');
+
+    const badPage = await fastifyApp.inject({
+      method: 'GET',
+      url: '/api/v1/library/resources?page=0',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=valid-token` },
+    });
+    expect(badPage.statusCode).toBe(400);
+
+    await fastifyApp.close();
+  });
+
+  it('requires authentication on /api/v1/library/resources and /api/v1/me/saved-resources', async () => {
+    const { fastifyApp } = createMockApp();
+    await fastifyApp.ready();
+
+    const r1 = await fastifyApp.inject({ method: 'GET', url: '/api/v1/library/resources?q=math' });
+    const r2 = await fastifyApp.inject({ method: 'GET', url: '/api/v1/me/saved-resources?q=math' });
+    expect(r1.statusCode).toBe(401);
+    expect(r2.statusCode).toBe(401);
+
+    await fastifyApp.close();
   });
 });

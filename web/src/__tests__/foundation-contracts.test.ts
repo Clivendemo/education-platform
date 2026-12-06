@@ -540,13 +540,13 @@ describe('ElimuPin Phase 1 Foundation Contracts (AC-02..AC-05, AC-07..AC-12)', (
         '/images/curated/hero-classroom.webp',
       );
 
-      // Verify page.tsx workspace table contains zero <img> tags or VisualPlaceholder components inside <tbody>
+      // Verify page.tsx contains zero hidden table workaround, <img> tags, or VisualPlaceholder components
       const pageSource = fs.readFileSync(path.join(SRC_ROOT, 'app/page.tsx'), 'utf8');
-      const tbodyMatch = pageSource.match(/<tbody[\s\S]*?<\/tbody>/);
-      expect(tbodyMatch).not.toBeNull();
-      expect(tbodyMatch![0]).not.toContain('<img');
-      expect(tbodyMatch![0]).not.toContain('<Image');
-      expect(tbodyMatch![0]).not.toContain('VisualPlaceholder');
+      expect(pageSource).not.toContain('<table');
+      expect(pageSource).not.toContain('<tbody');
+      expect(pageSource).not.toContain('<img');
+      expect(pageSource).not.toContain('<Image');
+      expect(pageSource).not.toContain('VisualPlaceholder');
     });
   });
 });

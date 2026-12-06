@@ -1,22 +1,28 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { getDatabasePool, closeDatabase, checkDatabaseHealth } from '../../src/db/index.js';
+import { getTestDatabaseResolution } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
 const isCI = process.env.CI === 'true';
-const hasDatabaseUrl = Boolean(process.env.DATABASE_URL);
+const testDatabase = getTestDatabaseResolution();
 
 describe('PostgreSQL Database Integration Tests', () => {
   // In CI, database integration tests are mandatory
-  if (isCI && !hasDatabaseUrl) {
-    it('requires DATABASE_URL in CI environment', () => {
-      throw new Error('Mandatory CI test failed: DATABASE_URL must be provided in CI environment.');
+  if (isCI && !testDatabase.available) {
+    it('requires valid DATABASE_TEST_URL in CI environment', () => {
+      throw new Error(
+        `Mandatory CI test failed: ${testDatabase.error ?? 'DATABASE_TEST_URL must be configured in CI environment.'}`,
+      );
     });
     return;
   }
 
-  // In local development, skip if DATABASE_URL is not set
-  if (!hasDatabaseUrl) {
-    it.skip('skipping database integration tests: DATABASE_URL is not set in local environment', () => {});
+  // In local development, skip if valid DATABASE_TEST_URL is not configured
+  if (!testDatabase.available) {
+    it.skip(
+      `skipping database integration tests: ${testDatabase.error ?? 'DATABASE_TEST_URL is not set in local environment'}`,
+      () => {},
+    );
     return;
   }
 

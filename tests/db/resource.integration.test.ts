@@ -16,9 +16,12 @@ import {
   resourceVersions,
 } from '../../src/db/schemas.js';
 import { DbResourceService } from '../../src/services/resource.service.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-describe('Resource Engine Database Integration Tests', () => {
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Resource Engine Database Integration Tests', () => {
   let kenyaId: string;
   let tanzaniaId: string;
   let pastPaperTypeId: string;

@@ -1,14 +1,32 @@
-'use client';
+import type { Metadata } from 'next';
+import React from 'react';
+import {
+  LoginForm,
+  resolvePostLoginDestination,
+} from '@/components/auth/login-form';
 
-import { useSearchParams } from 'next/navigation';
-import React, { Suspense } from 'react';
-import { LoginForm } from '@/components/auth/login-form';
-import { validateRedirectDestination } from '@/lib/auth/redirect-validator';
+export const dynamic = 'force-dynamic';
 
-function LoginPageContent() {
-  const searchParams = useSearchParams();
-  const rawNext = searchParams.get('next');
-  const nextDestination = rawNext ? validateRedirectDestination(rawNext) : null;
+export const metadata: Metadata = {
+  title: 'Sign In | ElimuPin',
+  description:
+    'Sign in to your ElimuPin educator account to access your dashboard, saved resources, and personal term calendar.',
+  robots: {
+    index: false,
+    follow: false,
+  },
+};
+
+interface LoginPageProps {
+  searchParams?: Promise<{ next?: string | string[] }>;
+}
+
+export default async function LoginPage({ searchParams }: LoginPageProps = {}) {
+  const resolvedSearchParams = searchParams ? await searchParams : undefined;
+  const rawNext = Array.isArray(resolvedSearchParams?.next)
+    ? resolvedSearchParams.next[0]
+    : resolvedSearchParams?.next;
+  const nextDestination = rawNext ? resolvePostLoginDestination(rawNext) : null;
 
   return (
     <div className="mx-auto flex w-full max-w-md flex-col justify-center px-4 py-12 sm:py-16">
@@ -28,19 +46,5 @@ function LoginPageContent() {
         <LoginForm nextDestination={nextDestination} />
       </div>
     </div>
-  );
-}
-
-export default function LoginPage() {
-  return (
-    <Suspense
-      fallback={
-        <div className="mx-auto w-full max-w-md px-4 py-16">
-          <div className="h-96 animate-pulse rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-surface)]" />
-        </div>
-      }
-    >
-      <LoginPageContent />
-    </Suspense>
   );
 }

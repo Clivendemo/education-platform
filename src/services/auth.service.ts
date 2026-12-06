@@ -12,6 +12,11 @@ import {
   type User,
   type UserSession,
 } from '../db/schemas.js';
+import {
+  defaultNotificationService,
+  type NotificationService,
+} from './notification.service.js';
+import { scrubSensitiveString } from '../utils/log-redactor.js';
 
 // Default session TTL: 30 days
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -164,7 +169,10 @@ export interface AuthService {
 export class DefaultAuthService implements AuthService {
   private dummyHash: string | null = null;
 
-  constructor(private readonly db: AppDatabase = defaultDb) {}
+  constructor(
+    private readonly db: AppDatabase = defaultDb,
+    private readonly notificationService: NotificationService = defaultNotificationService,
+  ) {}
 
   /**
    * Lazily initialized dummy Argon2id hash used to mitigate timing attacks
@@ -412,7 +420,7 @@ export class DefaultAuthService implements AuthService {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
 
-    await this.db.transaction(async (tx) => {
+    const rotatedSessionId = await this.db.transaction(async (tx) => {
       await tx
         .update(authIdentities)
         .set({
@@ -433,13 +441,42 @@ export class DefaultAuthService implements AuthService {
         );
 
       // Issue a single fresh rotated session for the caller
-      await tx.insert(userSessions).values({
-        userId: user.id,
-        tokenHash,
-        expiresAt,
-        deviceMetadata: input.deviceMetadata ?? {},
-      });
+      const [insertedSession] = await tx
+        .insert(userSessions)
+        .values({
+          userId: user.id,
+          tokenHash,
+          expiresAt,
+          deviceMetadata: input.deviceMetadata ?? {},
+        })
+        .returning({ id: userSessions.id });
+
+      return insertedSession?.id ?? crypto.randomUUID();
     });
+
+    try {
+      await this.notificationService.dispatch({
+        userId: user.id,
+        category: 'SECURITY',
+        notificationType: 'PASSWORD_CHANGED',
+        priority: 'HIGH',
+        channels: ['IN_APP', 'EMAIL'],
+        entityType: 'USER',
+        entityId: user.id,
+        deduplicationKey: `security:password-changed:${rotatedSessionId}`,
+        title: 'Your password was changed',
+        message:
+          'Your ElimuPin account password was recently changed and all other active sessions were signed out. If you did not make this change, please contact support immediately.',
+        metadata: {
+          changedAt: now.toISOString(),
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? scrubSensitiveString(err.message) : 'Unknown error';
+      console.warn(
+        `[AuthService] Failed to dispatch password change notification for user ${user.id}: ${msg}`,
+      );
+    }
 
     return {
       user,

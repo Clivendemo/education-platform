@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { getDb, closeDatabase } from '../../src/db/index.js';
+import { getDb, closeDatabase, type AppDatabase } from '../../src/db/index.js';
 import { buildApp } from '../../src/app.js';
 import { enableTestCsrfAutoInject } from '../helpers/build-test-app.js';
 import {
@@ -18,12 +18,15 @@ import { defaultAuthService, SESSION_COOKIE_NAME } from '../../src/services/auth
 import { DefaultRbacService } from '../../src/services/rbac.service.js';
 import { CommerceService } from '../../src/services/commerce/commerce.service.js';
 import { seedRolesAndPermissions } from '../../src/db/seeds/roles-permissions.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 import { setupCommerceSchema } from '../../src/db/seeds/commerce-setup.js';
 
-describe('Commerce HTTP Route Integration Tests', () => {
-  const db = getDb();
-  const rbacService = new DefaultRbacService(db);
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('Commerce HTTP Route Integration Tests', () => {
+  let db: AppDatabase;
+  let rbacService: DefaultRbacService;
   let testCommerceService: CommerceService;
   let app: FastifyInstance;
   let testCountryId: string;
@@ -44,6 +47,8 @@ describe('Commerce HTTP Route Integration Tests', () => {
   const createdEntitlementIds: string[] = [];
 
   beforeAll(async () => {
+    db = getDb();
+    rbacService = new DefaultRbacService(db);
     await withDbRetry(() => setupCommerceSchema(db));
     await withDbRetry(() => seedRolesAndPermissions(db));
 

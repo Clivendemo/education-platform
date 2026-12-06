@@ -19,6 +19,18 @@ export interface CalendarExportPanelProps {
   monthLabel: string;
   disabled?: boolean;
   apiClient?: Pick<BrowserApiClient, 'requestCalendarExport' | 'getCalendarExport'>;
+  onAnonymousSessionExpired?: () => void | Promise<void>;
+}
+
+function isExportLinkExpiredError(err: ApiClientError): boolean {
+  return err.code === 'CALENDAR_EXPORT_EXPIRED';
+}
+
+function isAnonymousSessionExpiredError(err: ApiClientError): boolean {
+  if (isExportLinkExpiredError(err)) {
+    return false;
+  }
+  return err.code === 'CALENDAR_SESSION_EXPIRED' || err.status === 410;
 }
 
 type ExportScope = 'month' | 'all_dates';
@@ -50,6 +62,7 @@ export function CalendarExportPanel({
   monthLabel,
   disabled = false,
   apiClient = browserApiClient,
+  onAnonymousSessionExpired,
 }: CalendarExportPanelProps) {
   const [customTitle, setCustomTitle] = useState('');
   const [exportScope, setExportScope] = useState<ExportScope>('month');
@@ -105,10 +118,18 @@ export function CalendarExportPanel({
       }
     } catch (err) {
       if (err instanceof ApiClientError) {
-        if (err.status === 410 || err.code === 'CALENDAR_SESSION_EXPIRED') {
+        if (isAnonymousSessionExpiredError(err)) {
+          setExportRecord(null);
+          if (onAnonymousSessionExpired) {
+            await onAnonymousSessionExpired();
+            return;
+          }
           setExpiredMessage(
             'Your guest calendar session expired before exporting. Start a fresh planning session and try again.',
           );
+        } else if (isExportLinkExpiredError(err)) {
+          setExportRecord(null);
+          setExpiredMessage('This PDF export link has expired. Generate a fresh PDF export below.');
         } else {
           setErrorMessage(err.message);
         }
@@ -140,8 +161,17 @@ export function CalendarExportPanel({
       }
     } catch (err) {
       if (err instanceof ApiClientError) {
-        if (err.status === 410 || err.code === 'CALENDAR_SESSION_EXPIRED') {
+        if (isExportLinkExpiredError(err)) {
           setExportRecord(null);
+          setExpiredMessage(
+            'This PDF export link has expired. Generate a fresh PDF export below.',
+          );
+        } else if (isAnonymousSessionExpiredError(err)) {
+          setExportRecord(null);
+          if (onAnonymousSessionExpired) {
+            await onAnonymousSessionExpired();
+            return;
+          }
           setExpiredMessage(
             'This PDF export link has expired. Generate a fresh PDF export below.',
           );

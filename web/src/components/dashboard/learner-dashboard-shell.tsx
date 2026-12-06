@@ -3,12 +3,22 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DashboardNotificationsPreview,
+  DashboardSavedLibraryPreview,
+  DashboardUpcomingCalendarPreview,
+  type NotificationsPreviewPayload,
+  type OverviewSectionState,
+} from '@/components/dashboard/dashboard-overview-sections';
 import { DownloadButton } from '@/components/resource-detail/download-button';
+import { ContinueExploringSection } from '@/components/recommendations/continue-exploring-section';
 import { browserApiClient, type BrowserApiClient } from '@/lib/api/browser-client';
 import { sanitizeCommerceErrorMessage } from '@/lib/api/commerce-format';
 import {
   ApiClientError,
+  type CalendarEventItemDto,
   type CatalogueResourceDetailDto,
+  type CatalogueResourceItemDto,
   type EntitlementDto,
   type ListSavedResourcesResponseDto,
   type OrderDto,
@@ -17,16 +27,34 @@ import { useAuth } from '@/lib/auth/auth-context';
 import { normalizeEntityUuid } from '@/lib/commerce/checkout-url';
 import { isAbortError, isUnauthenticatedError } from '@/lib/commerce/checkout-verification';
 import {
+  computeUpcomingCalendarWindow,
+  sanitizeDashboardDomainError,
+  selectUpcomingPersonalEvents,
+} from '@/lib/learner/dashboard-overview';
+import { useOptionalNotificationUnread } from '@/lib/learner/notification-unread-context';
+import {
   buildLearnerEntitlementViewModel,
   buildLearnerOrderViewModel,
   buildSafeAccountSummary,
   formatLearnerDate,
   getStatusToneClasses,
 } from '@/lib/learner/learner-commerce';
+import { sanitizeNotificationErrorMessage } from '@/lib/learner/notifications';
+import { buildCurriculumDiscoveryPlan } from '@/lib/profile/curriculum-discovery';
+import { assessTeacherProfileCompleteness } from '@/lib/profile/teacher-completeness';
 
 export interface LearnerDashboardShellProps {
   apiClient?: Pick<BrowserApiClient, 'getUserOrders' | 'getUserEntitlements' | 'request'> &
-    Partial<Pick<BrowserApiClient, 'requestEnvelope'>>;
+    Partial<
+      Pick<
+        BrowserApiClient,
+        | 'requestEnvelope'
+        | 'getContinueExploringRecommendations'
+        | 'getPersonalCalendar'
+        | 'listNotifications'
+      >
+    >;
+  nowIso?: string;
 }
 
 type DomainLoadState<T> =
@@ -36,6 +64,7 @@ type DomainLoadState<T> =
 
 export function LearnerDashboardShell({
   apiClient = browserApiClient,
+  nowIso,
 }: LearnerDashboardShellProps) {
   const router = useRouter();
   const { user, isAuthenticated, refreshUser } = useAuth();
@@ -57,12 +86,59 @@ export function LearnerDashboardShell({
   const [savedCount, setSavedCount] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
 
+  const [savedLibraryState, setSavedLibraryState] = useState<
+    OverviewSectionState<CatalogueResourceItemDto[]>
+  >({
+    status: 'loading',
+    data: null,
+    error: null,
+  });
+  const [savedReloadNonce, setSavedReloadNonce] = useState<number>(0);
+
+  const [calendarState, setCalendarState] = useState<
+    OverviewSectionState<CalendarEventItemDto[]>
+  >({
+    status: 'loading',
+    data: null,
+    error: null,
+  });
+  const [calendarReloadNonce, setCalendarReloadNonce] = useState<number>(0);
+
+  const [notificationsState, setNotificationsState] = useState<
+    OverviewSectionState<NotificationsPreviewPayload>
+  >({
+    status: 'loading',
+    data: null,
+    error: null,
+  });
+  const [notificationsReloadNonce, setNotificationsReloadNonce] = useState<number>(0);
+
   const attemptIdRef = useRef<number>(0);
+  const savedAttemptIdRef = useRef<number>(0);
+  const calendarAttemptIdRef = useRef<number>(0);
+  const notificationsAttemptIdRef = useRef<number>(0);
   const activeScopeUserIdRef = useRef<string | null>(activeUserId);
+  const authExpiryHandledForUserRef = useRef<string | null>(null);
   const routerRef = useRef(router);
   routerRef.current = router;
   const refreshUserRef = useRef(refreshUser);
   refreshUserRef.current = refreshUser;
+  const notificationUnread = useOptionalNotificationUnread();
+  const notificationUnreadRef = useRef(notificationUnread);
+  notificationUnreadRef.current = notificationUnread;
+
+  const handleAuthExpired = useCallback((forUserId: string | null) => {
+    if (!forUserId || authExpiryHandledForUserRef.current === forUserId) {
+      return;
+    }
+    authExpiryHandledForUserRef.current = forUserId;
+    void refreshUserRef.current().catch(() => undefined);
+    routerRef.current.replace('/login?next=%2Fdashboard');
+  }, []);
+
+  useEffect(() => {
+    authExpiryHandledForUserRef.current = null;
+  }, [activeUserId]);
 
   useEffect(() => {
     activeScopeUserIdRef.current = activeUserId;
@@ -73,7 +149,6 @@ export function LearnerDashboardShell({
       setOrdersState({ status: 'ready', data: [], error: null });
       setEntitlementsState({ status: 'ready', data: [], error: null });
       setResourceDetails({});
-      setSavedCount(null);
       return;
     }
 
@@ -81,7 +156,6 @@ export function LearnerDashboardShell({
     setOrdersState({ status: 'loading', data: null, error: null });
     setEntitlementsState({ status: 'loading', data: null, error: null });
     setResourceDetails({});
-    setSavedCount(null);
 
     const isStaleAttempt = () =>
       controller.signal.aborted ||
@@ -91,18 +165,10 @@ export function LearnerDashboardShell({
     async function loadDashboardData() {
       const ordersPromise = apiClient.getUserOrders(controller.signal);
       const entitlementsPromise = apiClient.getUserEntitlements(controller.signal);
-      const savedLibraryPromise =
-        typeof apiClient.requestEnvelope === 'function'
-          ? apiClient.requestEnvelope<ListSavedResourcesResponseDto>(
-              '/library/resources?page=1&pageSize=1',
-              { method: 'GET', signal: controller.signal },
-            )
-          : Promise.resolve(null);
 
-      const [ordersResult, entitlementsResult, libraryResult] = await Promise.allSettled([
+      const [ordersResult, entitlementsResult] = await Promise.allSettled([
         ordersPromise,
         entitlementsPromise,
-        savedLibraryPromise,
       ]);
 
       if (isStaleAttempt()) {
@@ -115,17 +181,8 @@ export function LearnerDashboardShell({
           isUnauthenticatedError(entitlementsResult.reason));
 
       if (authExpired) {
-        void refreshUserRef.current().catch(() => undefined);
-        routerRef.current.replace('/login?next=%2Fdashboard');
+        handleAuthExpired(activeUserId);
         return;
-      }
-
-      if (
-        libraryResult.status === 'fulfilled' &&
-        libraryResult.value &&
-        typeof libraryResult.value.pagination?.total === 'number'
-      ) {
-        setSavedCount(libraryResult.value.pagination.total);
       }
 
       if (ordersResult.status === 'fulfilled') {
@@ -198,16 +255,287 @@ export function LearnerDashboardShell({
       attemptIdRef.current += 1;
       controller.abort();
     };
-  }, [activeUserId, apiClient, reloadNonce]);
+  }, [activeUserId, apiClient, handleAuthExpired, reloadNonce]);
+
+  useEffect(() => {
+    activeScopeUserIdRef.current = activeUserId;
+    savedAttemptIdRef.current += 1;
+    const currentAttempt = savedAttemptIdRef.current;
+
+    if (!activeUserId) {
+      setSavedCount(null);
+      setSavedLibraryState({ status: 'ready', data: [], error: null });
+      return;
+    }
+
+    setSavedCount(null);
+
+    if (typeof apiClient.requestEnvelope !== 'function') {
+      setSavedLibraryState({
+        status: 'error',
+        data: null,
+        error: 'Unable to load your saved resources right now.',
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    setSavedLibraryState({ status: 'loading', data: null, error: null });
+
+    const isStale = () =>
+      controller.signal.aborted ||
+      savedAttemptIdRef.current !== currentAttempt ||
+      activeScopeUserIdRef.current !== activeUserId;
+
+    async function loadSavedLibrary() {
+      try {
+        const response =
+          await apiClient.requestEnvelope!<ListSavedResourcesResponseDto>(
+            '/library/resources?page=1&pageSize=4',
+            { method: 'GET', signal: controller.signal },
+          );
+
+        if (isStale()) {
+          return;
+        }
+
+        const nextItems = Array.isArray(response?.data) ? response.data.slice(0, 4) : [];
+        if (typeof response?.pagination?.total === 'number' && response.pagination.total >= 0) {
+          setSavedCount(response.pagination.total);
+        }
+        setSavedLibraryState({ status: 'ready', data: nextItems, error: null });
+      } catch (err) {
+        if (isStale() || isAbortError(err)) {
+          return;
+        }
+
+        if (isUnauthenticatedError(err)) {
+          handleAuthExpired(activeUserId);
+          return;
+        }
+
+        const msg =
+          err instanceof ApiClientError
+            ? sanitizeDashboardDomainError(
+                err.message,
+                'Unable to load your saved resources right now.',
+              )
+            : 'Unable to load your saved resources right now.';
+        setSavedLibraryState({ status: 'error', data: null, error: msg });
+      }
+    }
+
+    void loadSavedLibrary();
+
+    return () => {
+      savedAttemptIdRef.current += 1;
+      controller.abort();
+    };
+  }, [activeUserId, apiClient, handleAuthExpired, savedReloadNonce]);
+
+  useEffect(() => {
+    activeScopeUserIdRef.current = activeUserId;
+    calendarAttemptIdRef.current += 1;
+    const currentAttempt = calendarAttemptIdRef.current;
+
+    if (!activeUserId) {
+      setCalendarState({ status: 'ready', data: [], error: null });
+      return;
+    }
+
+    if (typeof apiClient.getPersonalCalendar !== 'function') {
+      setCalendarState({
+        status: 'error',
+        data: null,
+        error: 'Unable to load your personal calendar right now.',
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    setCalendarState({ status: 'loading', data: null, error: null });
+
+    const isStale = () =>
+      controller.signal.aborted ||
+      calendarAttemptIdRef.current !== currentAttempt ||
+      activeScopeUserIdRef.current !== activeUserId;
+
+    async function loadPersonalCalendarPreview() {
+      const windowBounds = computeUpcomingCalendarWindow(nowIso);
+      try {
+        const view = await apiClient.getPersonalCalendar!(
+          {
+            country: 'ke',
+            startDate: windowBounds.startDate,
+            endDate: windowBounds.endDate,
+          },
+          controller.signal,
+        );
+
+        if (isStale()) {
+          return;
+        }
+
+        const upcomingEvents = selectUpcomingPersonalEvents(
+          view,
+          windowBounds.todayIso,
+          3,
+        );
+        setCalendarState({ status: 'ready', data: upcomingEvents, error: null });
+      } catch (err) {
+        if (isStale() || isAbortError(err)) {
+          return;
+        }
+
+        if (isUnauthenticatedError(err)) {
+          handleAuthExpired(activeUserId);
+          return;
+        }
+
+        const msg =
+          err instanceof ApiClientError
+            ? sanitizeDashboardDomainError(
+                err.message,
+                'Unable to load your upcoming calendar events right now.',
+              )
+            : 'Unable to load your upcoming calendar events right now.';
+        setCalendarState({ status: 'error', data: null, error: msg });
+      }
+    }
+
+    void loadPersonalCalendarPreview();
+
+    return () => {
+      calendarAttemptIdRef.current += 1;
+      controller.abort();
+    };
+  }, [activeUserId, apiClient, calendarReloadNonce, handleAuthExpired, nowIso]);
+
+  useEffect(() => {
+    activeScopeUserIdRef.current = activeUserId;
+    notificationsAttemptIdRef.current += 1;
+    const currentAttempt = notificationsAttemptIdRef.current;
+
+    if (!activeUserId) {
+      setNotificationsState({
+        status: 'ready',
+        data: { items: [], unreadCount: null },
+        error: null,
+      });
+      return;
+    }
+
+    if (typeof apiClient.listNotifications !== 'function') {
+      setNotificationsState({
+        status: 'error',
+        data: null,
+        error: 'Unable to load your recent notifications right now.',
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const syncToken = notificationUnreadRef.current?.beginExternalSync(activeUserId) ?? null;
+    setNotificationsState({ status: 'loading', data: null, error: null });
+
+    const isStale = () =>
+      controller.signal.aborted ||
+      notificationsAttemptIdRef.current !== currentAttempt ||
+      activeScopeUserIdRef.current !== activeUserId;
+
+    async function loadRecentNotifications() {
+      try {
+        const response = await apiClient.listNotifications!(
+          { page: 1, limit: 3 },
+          controller.signal,
+        );
+
+        if (isStale()) {
+          return;
+        }
+
+        const items = Array.isArray(response?.items) ? response.items.slice(0, 3) : [];
+        const unreadCount =
+          typeof response?.unreadCount === 'number' &&
+          Number.isFinite(response.unreadCount) &&
+          response.unreadCount >= 0
+            ? response.unreadCount
+            : null;
+
+        setNotificationsState({
+          status: 'ready',
+          data: { items, unreadCount },
+          error: null,
+        });
+        if (unreadCount !== null) {
+          notificationUnreadRef.current?.syncUnreadCount(activeUserId, unreadCount);
+        } else {
+          notificationUnreadRef.current?.endExternalSync(syncToken);
+        }
+      } catch (err) {
+        if (isStale() || isAbortError(err)) {
+          return;
+        }
+
+        if (isUnauthenticatedError(err)) {
+          notificationUnreadRef.current?.endExternalSync(syncToken, { failed: true });
+          handleAuthExpired(activeUserId);
+          return;
+        }
+
+        const msg =
+          err instanceof ApiClientError
+            ? sanitizeNotificationErrorMessage({
+                status: err.status,
+                code: err.code,
+                message: err.message,
+                fallback: 'Unable to load your recent notifications right now.',
+              })
+            : 'Unable to load your recent notifications right now.';
+        setNotificationsState({ status: 'error', data: null, error: msg });
+        notificationUnreadRef.current?.endExternalSync(syncToken, { failed: true });
+      }
+    }
+
+    void loadRecentNotifications();
+
+    return () => {
+      notificationsAttemptIdRef.current += 1;
+      controller.abort();
+      notificationUnreadRef.current?.endExternalSync(syncToken);
+    };
+  }, [activeUserId, apiClient, handleAuthExpired, notificationsReloadNonce]);
 
   const handleRetry = useCallback(() => {
     setReloadNonce((prev) => prev + 1);
+  }, []);
+
+  const handleRetrySaved = useCallback(() => {
+    setSavedReloadNonce((prev) => prev + 1);
+  }, []);
+
+  const handleRetryCalendar = useCallback(() => {
+    setCalendarReloadNonce((prev) => prev + 1);
+  }, []);
+
+  const handleRetryNotifications = useCallback(() => {
+    setNotificationsReloadNonce((prev) => prev + 1);
   }, []);
 
   const accountSummary = useMemo(() => {
     if (!user) return null;
     return buildSafeAccountSummary(user, savedCount);
   }, [savedCount, user]);
+
+  const profileCompleteness = useMemo(() => {
+    if (!user) return null;
+    return assessTeacherProfileCompleteness(user);
+  }, [user]);
+
+  const discoveryPlan = useMemo(() => {
+    if (!user) return null;
+    return buildCurriculumDiscoveryPlan(user);
+  }, [user]);
 
   const entitlementViewModels = useMemo(() => {
     if (entitlementsState.status !== 'ready') return [];
@@ -263,11 +591,14 @@ export function LearnerDashboardShell({
         <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1.5">
             <p className="text-xs font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
-              Learner Workspace
+              ElimuPin Workspace
             </p>
             <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
-              Welcome back, {accountSummary.displayName}
+              Dashboard
             </h1>
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              Welcome back, {accountSummary.displayName}
+            </p>
             <p
               data-testid="dashboard-account-meta"
               className="text-sm text-[var(--text-secondary)]"
@@ -275,7 +606,7 @@ export function LearnerDashboardShell({
               {accountSummary.email}
               {accountSummary.schoolName ? ` · ${accountSummary.schoolName}` : ''}
               {' · '}
-              <span className="capitalize">{accountSummary.primaryRoleLabel}</span>
+              <span>{accountSummary.roleSummaryLabel}</span>
             </p>
             <p className="text-xs text-[var(--text-muted)]">
               {accountSummary.curriculum} curriculum ·{' '}
@@ -295,7 +626,7 @@ export function LearnerDashboardShell({
               href="/dashboard/profile"
               className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-semibold whitespace-nowrap text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
-              Account Profile
+              Teacher Profile
             </Link>
             <Link
               href="/ke/resources"
@@ -395,6 +726,47 @@ export function LearnerDashboardShell({
           </Link>
         </div>
       </section>
+
+      {/* Compact Teaching-Focus & Profile-Completeness Callout */}
+      {profileCompleteness && discoveryPlan ? (
+        <section
+          aria-label="Teaching focus and profile completeness"
+          data-testid="dashboard-profile-completeness-callout"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-5 py-4"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-[var(--text-primary)]">
+                Teaching Profile Completeness:{' '}
+                <span className="font-mono-tabular">{profileCompleteness.percentage}%</span>
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                {profileCompleteness.nextIncompleteDimension
+                  ? `Next optional step: ${profileCompleteness.nextIncompleteDimension.label}.`
+                  : profileCompleteness.statusMessage}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Link
+                href="/dashboard/profile"
+                className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+              >
+                {profileCompleteness.missingActionableCount > 0
+                  ? 'Complete Profile Details'
+                  : 'Review Profile Preferences'}
+              </Link>
+              {discoveryPlan.hasProfilePreferences ? (
+                <Link
+                  href={discoveryPlan.primaryShortcut.href}
+                  className="inline-flex min-h-11 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold whitespace-nowrap text-[var(--accent-primary)] transition-colors hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+                >
+                  {discoveryPlan.primaryShortcut.label}
+                </Link>
+              ) : null}
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       {/* Main Two-Column Activity & Access Grid */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -642,6 +1014,34 @@ export function LearnerDashboardShell({
           )}
         </section>
       </div>
+
+      {/* Saved Library Preview */}
+      <DashboardSavedLibraryPreview
+        state={savedLibraryState}
+        savedTotal={accountSummary.savedCount}
+        onRetry={handleRetrySaved}
+      />
+
+      {/* Upcoming Personal Calendar & Recent Notifications Two-Column Grid */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <DashboardUpcomingCalendarPreview
+          state={calendarState}
+          onRetry={handleRetryCalendar}
+        />
+
+        <DashboardNotificationsPreview
+          state={notificationsState}
+          onRetry={handleRetryNotifications}
+        />
+      </div>
+
+      {/* Continue Exploring Recommendations */}
+      <ContinueExploringSection
+        country="ke"
+        limit={6}
+        userScopeKey={activeUserId}
+        apiClient={apiClient}
+      />
     </div>
   );
 }

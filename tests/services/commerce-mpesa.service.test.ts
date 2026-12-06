@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { eq, and } from 'drizzle-orm';
-import { getDb, closeDatabase } from '../../src/db/index.js';
+import { getDb, closeDatabase, type AppDatabase } from '../../src/db/index.js';
 import {
   products,
   orders,
@@ -15,11 +15,14 @@ import { CommerceService } from '../../src/services/commerce/commerce.service.js
 import { MpesaPaymentProvider } from '../../src/services/commerce/mpesa/mpesa-payment-provider.js';
 import { DarajaClient } from '../../src/services/commerce/mpesa/daraja-client.js';
 import type { DarajaStkQueryResult } from '../../src/services/commerce/mpesa/mpesa.types.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 import { setupCommerceSchema } from '../../src/db/seeds/commerce-setup.js';
 
-describe('CommerceService M-Pesa Integration Tests', () => {
-  const db = getDb();
+const isDbAvailable = isTestDatabaseAvailable();
+
+describe.skipIf(!isDbAvailable)('CommerceService M-Pesa Integration Tests', () => {
+  let db: AppDatabase;
   let commerceService: CommerceService;
   let mockDarajaClient: DarajaClient;
   const queryStatusByCheckoutId = new Map<string, DarajaStkQueryResult>();
@@ -68,6 +71,7 @@ describe('CommerceService M-Pesa Integration Tests', () => {
   }
 
   beforeAll(async () => {
+    db = getDb();
     await withDbRetry(() => setupCommerceSchema(db));
 
     mockDarajaClient = {

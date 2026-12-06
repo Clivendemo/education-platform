@@ -20,9 +20,21 @@ const ResourceVersionParamSchema = z.object({
   resourceVersionId: z.string().uuid({ message: 'Resource version ID must be a valid UUID' }),
 });
 
+const optionalTrimmedQueryParam = (maxLength: number, fieldName: string) =>
+  z
+    .string()
+    .trim()
+    .max(maxLength, `${fieldName} cannot exceed ${maxLength} characters`)
+    .optional()
+    .transform((value) => (value && value.length > 0 ? value : undefined));
+
 const ListSavedResourcesQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  q: optionalTrimmedQueryParam(200, 'q'),
+  pillar: optionalTrimmedQueryParam(64, 'pillar'),
+  subject: optionalTrimmedQueryParam(120, 'subject'),
+  grade: optionalTrimmedQueryParam(120, 'grade'),
 });
 
 export const libraryRoutes: FastifyPluginAsync<LibraryRoutesOptions> = async (

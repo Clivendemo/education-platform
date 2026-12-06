@@ -9,9 +9,10 @@ import {
 } from '../../src/db/schemas.js';
 import { seedKenyaGeography } from '../../src/db/seeds/kenya-geography.js';
 import { defaultSchoolService } from '../../src/services/school.service.js';
+import { isTestDatabaseAvailable } from '../helpers/db-availability.js';
 import { withDbRetry } from '../helpers/db-retry.js';
 
-const isDbAvailable = Boolean(process.env.DATABASE_TEST_URL || process.env.DATABASE_URL);
+const isDbAvailable = isTestDatabaseAvailable();
 
 describe.skipIf(!isDbAvailable)('Schools Database Integration Tests', () => {
   let kenyaCountryId: string;

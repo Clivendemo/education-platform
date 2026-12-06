@@ -4,6 +4,8 @@ import Link from 'next/link';
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useAuth, useOptionalAuth } from '@/lib/auth/auth-context';
+import { getAccountRoleDisplay } from '@/lib/auth/role-display';
+import { useNotificationUnreadIndicator } from '@/lib/learner/notification-unread-context';
 
 function getInitials(displayName: string | null | undefined, email: string): string {
   const source = (displayName ?? '').trim() || email;
@@ -26,7 +28,7 @@ export function FooterAccountLinks() {
             href="/dashboard"
             className="inline-flex min-h-11 items-center rounded-xs transition-colors hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
-            Learner Dashboard
+            Dashboard
           </Link>
         </li>
         <li>
@@ -50,7 +52,7 @@ export function FooterAccountLinks() {
             href="/dashboard/library"
             className="inline-flex min-h-11 items-center rounded-xs transition-colors hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
-            My Library
+            Saved Library
           </Link>
         </li>
         <li>
@@ -59,6 +61,14 @@ export function FooterAccountLinks() {
             className="inline-flex min-h-11 items-center rounded-xs transition-colors hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
           >
             My Term Calendar
+          </Link>
+        </li>
+        <li>
+          <Link
+            href="/dashboard/notifications"
+            className="inline-flex min-h-11 items-center rounded-xs transition-colors hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+          >
+            Notifications
           </Link>
         </li>
         <li>
@@ -113,6 +123,7 @@ export function FooterAccountLinks() {
 
 export function UserNav() {
   const { user, roles, isAuthenticated, logout } = useAuth();
+  const unreadCount = useNotificationUnreadIndicator(Boolean(isAuthenticated && user?.id));
   const [menuOpen, setMenuOpen] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -157,8 +168,7 @@ export function UserNav() {
 
   const displayName = user.displayName?.trim() || user.email;
   const initials = getInitials(user.displayName, user.email);
-  const primaryRoleLabel =
-    roles.length > 0 ? roles[0].replace(/_/g, ' ') : 'Educator';
+  const roleDisplay = getAccountRoleDisplay(roles);
 
   const handleLogout = async () => {
     setIsLoggingOut(true);
@@ -205,8 +215,8 @@ export function UserNav() {
               {displayName}
             </p>
             <p className="truncate text-xs text-[var(--text-muted)]">{user.email}</p>
-            <p className="mt-1 text-[11px] font-medium uppercase tracking-wide text-[var(--status-ok-text)]">
-              {primaryRoleLabel}
+            <p className="mt-1 text-xs font-medium text-[var(--status-ok-text)]">
+              {roleDisplay.summaryLabel}
             </p>
           </div>
 
@@ -217,7 +227,7 @@ export function UserNav() {
               onClick={() => setMenuOpen(false)}
               className="flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
-              Learner Dashboard
+              Dashboard
             </Link>
             <Link
               role="menuitem"
@@ -241,7 +251,7 @@ export function UserNav() {
               onClick={() => setMenuOpen(false)}
               className="flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
-              My Library
+              Saved Library
             </Link>
             <Link
               role="menuitem"
@@ -266,6 +276,26 @@ export function UserNav() {
               className="flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
             >
               My Term Calendar
+            </Link>
+            <Link
+              role="menuitem"
+              href="/dashboard/notifications"
+              onClick={() => setMenuOpen(false)}
+              className="flex min-h-11 items-center justify-between gap-2 rounded-lg px-3 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus-ring)]"
+            >
+              <span>Notifications</span>
+              {unreadCount !== null && unreadCount > 0 ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    data-testid="user-nav-notifications-unread-badge"
+                    className="inline-flex min-w-5 items-center justify-center rounded-md border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-1.5 py-0.5 font-mono-tabular text-[11px] font-bold leading-none text-[var(--status-info-text)]"
+                  >
+                    {unreadCount}
+                  </span>
+                  <span className="sr-only"> ({unreadCount} unread)</span>
+                </>
+              ) : null}
             </Link>
             <button
               role="menuitem"

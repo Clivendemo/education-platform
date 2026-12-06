@@ -44,31 +44,49 @@ function pipeOutput(child: ChildProcess, prefix: string, color: string) {
   });
 }
 
+function killChildTree(child: ChildProcess, signal: NodeJS.Signals) {
+  if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+
+  if (process.platform === 'win32') {
+    try {
+      const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+      });
+      killer.on('error', () => {
+        try {
+          child.kill(signal);
+        } catch {
+          // Ignore kill errors during teardown
+        }
+      });
+    } catch {
+      // Ignore teardown errors
+    }
+    return;
+  }
+
+  try {
+    child.kill(signal);
+  } catch {
+    // Ignore kill errors during teardown
+  }
+}
+
 function cleanup(signal?: string) {
   if (isShuttingDown) return;
   isShuttingDown = true;
   console.log(`\n[dev-runner] Received ${signal || 'exit'}, shutting down children...`);
 
   for (const child of children) {
-    if (child && !child.killed) {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // Ignore kill errors during teardown
-      }
-    }
+    killChildTree(child, 'SIGTERM');
   }
 
   // Force kill fallback after 3 seconds
   setTimeout(() => {
     for (const child of children) {
-      if (child && !child.killed) {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // Ignore
-        }
-      }
+      killChildTree(child, 'SIGKILL');
     }
     process.exit(0);
   }, 3000).unref();

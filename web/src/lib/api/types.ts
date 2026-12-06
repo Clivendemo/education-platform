@@ -846,9 +846,31 @@ export interface LibraryPaginationMeta {
   hasMore: boolean;
 }
 
+export interface LibraryFacetOptionDto {
+  value: string;
+  label: string;
+}
+
+export interface LibraryFacetsDto {
+  totalSaved: number;
+  pillars: LibraryFacetOptionDto[];
+  subjects: LibraryFacetOptionDto[];
+  grades: LibraryFacetOptionDto[];
+}
+
+export interface ListSavedResourcesQueryParams {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  pillar?: string;
+  subject?: string;
+  grade?: string;
+}
+
 export interface ListSavedResourcesResponseDto {
   data: CatalogueResourceItemDto[];
   pagination: LibraryPaginationMeta;
+  facets?: LibraryFacetsDto;
 }
 
 export interface SaveResourceVersionResponseDto {
@@ -1150,7 +1172,6 @@ export interface CalendarViewDto {
 
 export interface AnonymousCalendarSessionDto {
   calendar: CalendarContainerDto;
-  sessionId: string;
 }
 
 export interface CalendarActionSuccessDto {
@@ -1219,4 +1240,240 @@ export interface CalendarTransferFeedback {
   eventCount?: number;
   code?: string;
   updatedAtIso: string;
+}
+
+// ============================================================================
+// Stage 2: In-App Notification Inbox Contracts
+// ============================================================================
+
+export type NotificationStatus = 'UNREAD' | 'READ' | 'ARCHIVED';
+
+export type NotificationCategory =
+  | 'TRANSACTIONAL'
+  | 'SECURITY'
+  | 'EDITORIAL'
+  | 'CONTRIBUTOR'
+  | 'CURRICULUM_UPDATE'
+  | 'MARKETING';
+
+export type NotificationPriority = 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
+
+export interface NotificationDto {
+  id: string;
+  userId: string;
+  category: NotificationCategory;
+  notificationType: string;
+  title: string;
+  message: string;
+  entityType: string | null;
+  entityId: string | null;
+  priority: NotificationPriority;
+  status: NotificationStatus;
+  deduplicationKey: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  readAt: string | null;
+  archivedAt: string | null;
+}
+
+export interface NotificationsPaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface ListNotificationsQueryParams {
+  status?: NotificationStatus;
+  category?: NotificationCategory;
+  page?: number;
+  limit?: number;
+}
+
+export interface ListNotificationsResponseDto {
+  items: NotificationDto[];
+  unreadCount: number;
+  pagination: NotificationsPaginationMeta;
+}
+
+export interface MarkAllNotificationsReadResponseDto {
+  updatedCount: number;
+}
+
+// ============================================================================
+// Stage 3: Resource Feedback & Recommendations Contracts
+// ============================================================================
+
+export type FeedbackType =
+  | 'HELPFUL'
+  | 'OUTDATED'
+  | 'INCORRECT'
+  | 'MISSING_INFORMATION'
+  | 'POOR_FORMATTING'
+  | 'WRONG_CLASSIFICATION'
+  | 'FILE_PROBLEM';
+
+export type FeedbackStatus =
+  | 'PENDING'
+  | 'UNDER_REVIEW'
+  | 'ACCEPTED'
+  | 'REJECTED'
+  | 'REOPENED';
+
+export interface SubmitResourceFeedbackInput {
+  resourceVersionId: string;
+  feedbackType: FeedbackType;
+  details?: string | null;
+}
+
+export interface SubmitResourceFeedbackResponseDto {
+  id: string;
+  resourceId: string;
+  resourceVersionId: string;
+  feedbackType: FeedbackType;
+  status: FeedbackStatus;
+  createdAt: string;
+}
+
+export interface ResourceFeedbackSummaryDto {
+  resourceId: string;
+  totalFeedback: number;
+  helpfulCount: number;
+}
+
+export type ResourceRecommendationSurface =
+  | 'related-resources'
+  | 'you-may-also-need'
+  | 'teachers-also-viewed';
+
+export type RecommendationSurface =
+  | ResourceRecommendationSurface
+  | 'continue-exploring';
+
+export interface RecommendationCardDto {
+  id: string;
+  title: string;
+  slug: string;
+  description: string | null;
+  qualityLabel: string;
+  quality: {
+    effectiveTier: string;
+    label: string;
+    displayMark: string | null;
+    isVerified: boolean;
+    isPremium: boolean;
+    verifiedAt: string | null;
+  };
+  resourceType: {
+    id: string;
+    code: string;
+    name: string;
+    slug: string;
+    pillar: string;
+  };
+  country: {
+    id: string;
+    name: string;
+    isoCode: string;
+    urlPrefix: string;
+  };
+  curriculum: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+  grade: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+  subject: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+  topic: {
+    id: string;
+    code: string;
+    name: string;
+  } | null;
+  publishedVersion: {
+    id: string;
+    versionNumber: number;
+    versionLabel: string;
+    publishedAt: string;
+  };
+}
+
+export interface ResourceRecommendationsQueryParams {
+  surface?: ResourceRecommendationSurface;
+  limit?: number;
+  country?: string;
+}
+
+export interface ResourceRecommendationsMetaDto {
+  surface: ResourceRecommendationSurface;
+  sourceResourceId: string;
+  limit: number;
+  count: number;
+}
+
+export interface ResourceRecommendationsResponseDto {
+  data: RecommendationCardDto[];
+  meta: ResourceRecommendationsMetaDto;
+}
+
+export interface ContinueExploringQueryParams {
+  country?: string;
+  limit?: number;
+}
+
+export type ContinueExploringMode = 'contextual' | 'cold_start';
+
+export interface ContinueExploringMetaDto {
+  surface: 'continue-exploring';
+  countryId: string;
+  limit: number;
+  count: number;
+  mode: ContinueExploringMode;
+}
+
+export interface ContinueExploringResponseDto {
+  data: RecommendationCardDto[];
+  meta: ContinueExploringMetaDto;
+}
+
+// ============================================================================
+// Stage 4: Technical SEO & Structured Data Contracts
+// ============================================================================
+
+export interface ResourceSeoMetadataDto {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  canonicalUrl: string;
+  country: {
+    id: string;
+    name: string;
+    isoCode: string;
+    urlPrefix: string;
+  };
+  openGraph: {
+    title: string;
+    description: string;
+    url: string;
+    type: 'article';
+    siteName: string;
+    locale: string;
+  };
+  twitter: {
+    card: 'summary';
+    title: string;
+    description: string;
+  };
+  robots: {
+    index: boolean;
+    follow: boolean;
+  };
 }

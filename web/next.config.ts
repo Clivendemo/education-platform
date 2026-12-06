@@ -15,15 +15,35 @@ const InternalOriginSchema = z
   }, 'FASTIFY_INTERNAL_URL must use http: or https: protocol')
   .transform((val) => val.replace(/\/+$/, ''));
 
+const DEFAULT_FASTIFY_INTERNAL_ORIGIN = 'http://127.0.0.1:3001';
+
+function isNextBuildPhase(envMap: NodeJS.ProcessEnv = process.env): boolean {
+  if (envMap.NEXT_PHASE === 'phase-production-build') {
+    return true;
+  }
+  if (envMap === process.env) {
+    return process.argv.some(
+      (arg) => arg === 'build' || arg === 'typegen' || arg.endsWith('next-build.js'),
+    );
+  }
+  return false;
+}
+
 export function resolveFastifyInternalOrigin(
   envMap: NodeJS.ProcessEnv = process.env,
 ): string {
   const raw = envMap.FASTIFY_INTERNAL_URL;
   if (!raw || raw.trim() === '') {
-    if (envMap.NODE_ENV === 'production' && envMap.ALLOW_DEFAULT_FASTIFY_INTERNAL_URL !== 'true') {
-      return InternalOriginSchema.parse('http://127.0.0.1:3000');
+    if (
+      envMap.NODE_ENV === 'production' &&
+      !isNextBuildPhase(envMap) &&
+      envMap.ALLOW_DEFAULT_FASTIFY_INTERNAL_URL !== 'true'
+    ) {
+      throw new Error(
+        'FASTIFY_INTERNAL_URL must be configured in production runtime unless ALLOW_DEFAULT_FASTIFY_INTERNAL_URL=true',
+      );
     }
-    return 'http://127.0.0.1:3000';
+    return DEFAULT_FASTIFY_INTERNAL_ORIGIN;
   }
   return InternalOriginSchema.parse(raw);
 }

@@ -6,7 +6,17 @@ import React, { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ApiClientError } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth/auth-context';
-import { validateRedirectDestination } from '@/lib/auth/redirect-validator';
+import {
+  validateRedirectDestination,
+} from '@/lib/auth/redirect-validator';
+
+export const DEFAULT_LOGIN_REDIRECT = '/dashboard';
+
+export function resolvePostLoginDestination(
+  nextDestination?: string | null,
+): string {
+  return validateRedirectDestination(nextDestination, DEFAULT_LOGIN_REDIRECT);
+}
 
 export interface LoginFormProps {
   nextDestination?: string | null;
@@ -20,7 +30,7 @@ export function LoginForm({ nextDestination }: LoginFormProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const safeDestination = validateRedirectDestination(nextDestination);
+  const safeDestination = resolvePostLoginDestination(nextDestination);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -52,7 +62,7 @@ export function LoginForm({ nextDestination }: LoginFormProps) {
   };
 
   const registerHref =
-    nextDestination && safeDestination !== '/dashboard/profile'
+    nextDestination && safeDestination !== DEFAULT_LOGIN_REDIRECT
       ? `/register?next=${encodeURIComponent(safeDestination)}`
       : '/register';
 
